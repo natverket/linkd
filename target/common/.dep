@@ -1,4 +1,5 @@
 cofyc/argparse   https://git.finwo.net/misc/dep-repository/archives/heads/pkg/cofyc/argparse.tar.gz
 finwo/cnfparse   https://git.finwo.net/lib/cnfparse.c/archives/heads/main.tar.gz
+finwo/scheduler  https://git.finwo.net/lib/scheduler.c/archives/heads/main.tar.gz
 kgabis/parson    https://git.finwo.net/misc/dep-repository/archives/heads/pkg/kgabis/parson.tar.gz
 rxi/log          https://git.finwo.net/misc/dep-repository/archives/heads/pkg/rxi/log.tar.gz

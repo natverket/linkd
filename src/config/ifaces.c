@@ -12,18 +12,7 @@
 static struct linkd_iface *ifaces = NULL;
 static struct linkd_iface *ifaces_tail = NULL;
 
-// Allocate an iface with every "unset" field at its sentinel.
-//
-// calloc() zeroes, which is the correct "unset" for pointers and for counters
-// like mtu, but WRONG for any field whose valid range includes 0. Those use -1
-// as the sentinel and must be set explicitly.
-//
-// This exists because bridge_vlan_aware was documented as "-1 unset" but never
-// initialised, so it sat at 0 and the `bridge_vlan_aware >= 0` test classified
-// EVERY interface as a bridge. It was masked only because creating a bridge on
-// an existing device fails harmlessly. Centralising the sentinels here means a
-// new tri-state field cannot repeat that by being forgotten at one of the two
-// allocation sites.
+// -1 sentinel where 0 is a valid value; set every sentinel here only
 static struct linkd_iface * iface_new(const char *name) {
   struct linkd_iface *ifc = calloc(1, sizeof(*ifc));
   if (!ifc) return NULL;
@@ -34,12 +23,7 @@ static struct linkd_iface * iface_new(const char *name) {
   return ifc;
 }
 
-// Is this interface a bridge?
-//
-// Single source of truth: this was duplicated in cli/linkd.c and ipc.c, which
-// is how the two could drift. Explicit bridge-* directives win; the name
-// prefix is only a fallback, and never applies to something already declared
-// a VLAN or enslaved to a VRF.
+// `br` prefix: fallback only; explicit bridge-* wins; vlan/vrf excluded
 bool iface_is_bridge(const struct linkd_iface *ifc) {
   if (!ifc) return false;
   if (ifc->bridge_ports) return true;
@@ -50,27 +34,19 @@ bool iface_is_bridge(const struct linkd_iface *ifc) {
   return !strncmp(ifc->name, "br", 2);
 }
 
-// Is this interface a VRF? `vrf-table` makes it one; `vrf <name>` makes it a
-// MEMBER of one, which is a different thing entirely.
+// `vrf-table` marks a VRF; `vrf <name>` marks a member of one.
 bool iface_is_vrf(const struct linkd_iface *ifc) {
   return ifc && ifc->vrf_table >= 0;
 }
 
-// NULL method is `static`: `iface <name>` without `inet` is the preferred
-// spelling, so it must not read as an unset method.
+// NULL method means static
 bool iface_method_is(const struct linkd_iface *ifc, const char *method) {
   if (!ifc) return false;
   if (!ifc->method) return !strcasecmp(method, "static");
   return !strcasecmp(ifc->method, method);
 }
 
-// `vrf-table auto`: lowest free id at or above VRF_TABLE_AUTO_BASE.
-//
-// 1001 is not arbitrary -- it is where Cumulus starts, and the S5248F-ON we
-// captured has its `mgmt` VRF on exactly table 1001 (PROGRESS.md 2.1). Matching
-// that means a config moved off a Cumulus box lands on the same tables.
-// Deliberately skips 253/254/255 by construction, and skips any id already
-// claimed explicitly, so `auto` and a hardcoded id cannot collide.
+// auto ids from 1001 (Cumulus parity); skips reserved 253-255 + claimed ids
 #define VRF_TABLE_AUTO_BASE 1001
 static int vrf_table_auto(const char *name) {
   struct linkd_iface *cur;
@@ -78,7 +54,7 @@ static int vrf_table_auto(const char *name) {
   for (candidate = VRF_TABLE_AUTO_BASE; candidate < 2147483647; candidate++) {
     int taken = 0;
     for (cur = ifaces; cur; cur = cur->next) {
-      // An interface re-parsing its own stanza must keep its table.
+      // re-parsing own stanza keeps existing table
       if (name && cur->name && !strcmp(cur->name, name)) continue;
       if (cur->vrf_table == candidate) { taken = 1; break; }
     }
@@ -105,7 +81,7 @@ void ifaces_set_auto(const char *name, int flag) {
     cur->auto_flag = flag;
     return;
   }
-  // Create placeholder for auto without iface block yet (common in Debian: auto comes before iface)
+  // placeholder: `auto` may precede `iface`
   cur = iface_new(name);
   cur->auto_flag = flag;
   if (ifaces_tail) {
@@ -154,7 +130,6 @@ static void iface_add_addr(struct linkd_iface *iface, const char *addr, const ch
   a->address = strdup(addr);
   if (netmask) a->netmask = strdup(netmask);
   a->next = NULL;
-  // append
   if (!iface->addrs) {
     iface->addrs = a;
   } else {
@@ -175,7 +150,7 @@ struct cnf_directive * cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void 
   return NULL;
 }
 
-// iface <name> [inet|inet6 <method>] -- cumulus style `iface <name>` preferred (no inet)
+// `iface <name> [inet|inet6 <method>]`
 struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *user) {
   struct linkd_iface *iface;
   (void)user;
@@ -190,10 +165,10 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
   const char *method = NULL;
 
   if (dir->argc == 1) {
-    // Cumulus style: iface <name> -- defaults to static, no family
+    // bare form: static, no family
     method = "static";
   } else if (dir->argc == 3) {
-    // Traditional: iface <name> inet static
+    // `inet|inet6 <method>` form
     family = dir->argv[1];
     method = dir->argv[2];
     if (strcasecmp(family, "inet") && strcasecmp(family, "inet6")) {
@@ -205,38 +180,24 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
     goto fail;
   }
 
-  // Find existing placeholder from auto, or create new
+  // reuse `auto` placeholder; full stanzas get separate nodes
   iface = ifaces_find(name);
   int was_placeholder = 0;
   if (iface && !iface->method && !iface->family && !iface->addrs) {
-    // placeholder from auto -- reuse
     was_placeholder = 1;
   } else if (iface) {
-    // Duplicate iface block -- for now we merge? Cumulus allows multiple iface stanzas for same if
-    // but we treat as error to keep simple, unless it's same name with different family
-    // Allow merging: if family/method differ, we keep as separate? For now, error on exact duplicate
-    // Check if same iface already has addrs/method -- if so, create new entry with same name but as separate node
-    // To keep diff-apply simple, we allow multiple entries with same name as separate list nodes
-    // So we will create a new node even if name exists, unless it was placeholder
     was_placeholder = 0;
   }
 
   if (iface && was_placeholder) {
-    // reuse placeholder
     free(iface->method);
     free(iface->family);
     iface->method = method ? strdup(method) : NULL;
     iface->family = family ? strdup(family) : NULL;
-    // keep auto_flag
   } else {
-    // create new
     iface = iface_new(name);
     iface->method = method ? strdup(method) : NULL;
     iface->family = family ? strdup(family) : NULL;
-    // check if auto was previously set for this name via placeholder? Already handled, but if not placeholder, check if any placeholder had auto
-    // Actually ifaces_set_auto may have created placeholder with auto, we already handled.
-    // If no placeholder, auto_flag stays 0 until auto directive is parsed (order may be auto before or after iface)
-    // So we need to check if there was a prior auto for this name that wasn't yet linked -- but our placeholder logic already covers.
     if (ifaces_tail) {
       ifaces_tail->next = iface;
     } else {
@@ -245,15 +206,14 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
     ifaces_tail = iface;
   }
 
-  // Handle vlan dot notation: swp1.100 -> raw_device swp1, vlan_id 100
+  // dot notation: swp1.100 -> raw swp1, vlan 100
   char *dot = strrchr(iface->name, '.');
   if (dot && !iface->vlan_raw_device) {
     char *end = NULL;
     long vid = strtol(dot+1, &end, 10);
     if (end != dot+1 && *end == '\0' && vid >= 1 && vid <= 4094) {
       iface->vlan_id = (int)vid;
-      // Only set raw_device if not already set via explicit vlan-raw-device
-      // Keep as is, will be resolved later if needed
+      // explicit vlan-raw-device wins
     }
   }
 
@@ -277,7 +237,7 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
         cfg_error("`netmask` expects 1 arg");
         goto fail;
       }
-      // Attach netmask to last address without netmask
+      // netmask attaches to last netmask-less address
       struct iface_addr *a = iface->addrs;
       if (!a) {
         cfg_error("`netmask` without preceding `address`");
@@ -317,7 +277,6 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
     }
     else if (!strcasecmp("pre-up", dir->name) || !strcasecmp("pre_up", dir->name)) {
       if (dir->argc < 1) { cfg_error("`pre-up` expects at least 1 arg"); goto fail; }
-      // Join argv with spaces
       size_t len = 0;
       for (int i=0;i<(int)dir->argc;i++) len += strlen(dir->argv[i])+1;
       char *cmd = calloc(1, len+1);
@@ -412,15 +371,13 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
       else if (!strcasecmp(dir->argv[0], "no") || !strcasecmp(dir->argv[0], "off") || !strcasecmp(dir->argv[0], "0")) iface->bridge_vlan_aware = 0;
       else { cfg_error("`bridge-vlan-aware` expects yes/no"); goto fail; }
     }
-    // `vrf <name>`: enslave this interface to an existing VRF device.
+    // `vrf <name>`: enslave to existing VRF
     else if (!strcasecmp("vrf", dir->name)) {
       if (dir->argc != 1) { cfg_error("`vrf` expects 1 arg (vrf device name)"); goto fail; }
       free(iface->vrf_master);
       iface->vrf_master = strdup(dir->argv[0]);
     }
-    // `vrf-table <id|auto>`: THIS interface is a VRF device with that table.
-    // Cumulus spells the automatic case `auto`; we allocate from a private
-    // range rather than colliding with main(254)/local(255)/default(253).
+    // `vrf-table <id|auto>`: this interface is the VRF device
     else if (!strcasecmp("vrf-table", dir->name) || !strcasecmp("vrf_table", dir->name)) {
       if (dir->argc != 1) { cfg_error("`vrf-table` expects 1 arg (table id or `auto`)"); goto fail; }
       if (!strcasecmp(dir->argv[0], "auto")) {
@@ -450,8 +407,7 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void
 
   return dir;
 
-// The iface is already linked into the module list by this point, so
-// ifaces_free() owns it; only the directive needs releasing here.
+// iface is list-owned; free only the directive
 fail:
   cnf_directive_free(dir);
   return NULL;

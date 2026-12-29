@@ -51,7 +51,7 @@ struct cfg_ns *cfg_ns_get(const char *name) {
   snprintf(ns_tab[ns_count].name, sizeof(ns_tab[ns_count].name), "%s", name);
   ns_tab[ns_count].count = 0;
   struct cfg_ns *ns = &ns_tab[ns_count++];
-  // Every namespace supports source-directory -> source <dir>/* expansion
+  // `source-directory` built into every namespace
   cfg_register_directive(ns, "source-directory", cfg_handle_source_directory);
   return ns;
 }
@@ -67,24 +67,10 @@ void cfg_register_directive(struct cfg_ns *ns, const char *name, cfg_directive_f
   ns->count++;
 }
 
-// Internal directive name used to mark a glob that came from
-// `source-directory` and must therefore obey run-parts filename rules. Not
-// reachable from a config file: `@` is not a legal directive name character.
+// internal glob marker; `@` illegal in names = unreachable from config
 #define CFG_SOURCE_DIR_MARKER "@source-directory"
 
-// run-parts naming, as interfaces(5) specifies for source-directory: a file is
-// sourced only if its name consists entirely of ASCII letters, digits,
-// underscores and hyphens.
-//
-// This is not pedantry. The rule exists to skip editor backups, dpkg-dist
-// files and anything else with a dot or tilde in it. The production Cumulus
-// switch we captured has seven such files sitting in /etc/network/interfaces.d
-// (030-swp.intf.10469.2026-09-08@09:32:31~ and friends); without this filter
-// we would source stale duplicate config and die on a duplicate `iface`.
-//
-// Note this necessarily excludes `foo.cnf` too -- which is why our own shipped
-// configs use an explicit `source <dir>/*.cnf` glob rather than
-// source-directory. Explicit globs are not filtered.
+// interfaces(5) run-parts names; excludes dotted names incl. foo.cnf
 static int name_is_runparts(const char *name) {
   const char *p;
   if (!name || !*name) return 0;
@@ -98,8 +84,7 @@ static int name_is_runparts(const char *name) {
   return 1;
 }
 
-// source-directory handler: transforms `source-directory <dir>` into a
-// run-parts-filtered glob of <dir>/*
+// `source-directory <dir>` -> run-parts-filtered glob of <dir>/*
 static struct cnf_directive *cfg_handle_source_directory(FILE *fd, struct cnf_directive *dir, void *user) {
   (void)fd; (void)user;
   struct cnf_directive *ndir = NULL;
@@ -107,31 +92,23 @@ static struct cnf_directive *cfg_handle_source_directory(FILE *fd, struct cnf_di
 
   if (dir->argc != 1) {
     fprintf(stderr, "`source-directory` directive accepts only 1 argument\n");
-    // Return as unknown to let caller handle error? For now treat as error via exit-style?
-    // Keep consistent with other handlers: print and return dir as unknown for outer to error.
-    // But we want to synthesize source, so we need at least 1 arg.
-    // If argc !=1, free and return NULL to signal error via cfg_parse's unknown path?
     cnf_directive_free(dir);
     return NULL;
   }
 
-  // Synthesize a `source <dir>/*` directive
-  // Allocate new directive manually
   ndir = calloc(1, sizeof(*ndir));
   ndir->name = strdup(CFG_SOURCE_DIR_MARKER);
   ndir->argc = 1;
   ndir->argv = calloc(1, sizeof(char*));
-  // Append /* if not already ending with /*
   if (dir->argv[0][strlen(dir->argv[0])-1] == '/') {
-    pattern = malloc(strlen(dir->argv[0]) + 2); // "/" + "*"
+    pattern = malloc(strlen(dir->argv[0]) + 2);
     sprintf(pattern, "%s*", dir->argv[0]);
   } else {
-    // if dir is like "/etc/network/interfaces.d", we want "/etc/network/interfaces.d/*"
     pattern = malloc(strlen(dir->argv[0]) + 3);
     sprintf(pattern, "%s/*", dir->argv[0]);
   }
   ndir->argv[0] = pattern;
-  // we own pattern, will be freed via cnf_directive_free later
+  // pattern owned by ndir
   cnf_directive_free(dir);
   return ndir;
 }
@@ -157,10 +134,9 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
 
   cfg_parse_reparse:
 
-    // Core handlers: source and source-directory (source-directory is via handler table, but we also handle source here as built-in)
+    // built-ins: source + @source-directory marker glob
     if (!strcasecmp("source", dir->name) || !strcasecmp(CFG_SOURCE_DIR_MARKER, dir->name)) {
-      // Only source-directory filters filenames; an explicit `source foo/*.cnf`
-      // means exactly what it says.
+      // run-parts filter: marker path only, not explicit globs
       int runparts = !strcasecmp(CFG_SOURCE_DIR_MARKER, dir->name);
       globflags = GLOB_ERR;
       for ( i = 0 ; i < (int)dir->argc ; i++ ) {
@@ -168,7 +144,7 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
           strtmp = calloc(strlen(dir->argv[i])+1, 1);
           strcpy(strtmp, dir->argv[i]);
         } else {
-          // wd may be NULL for IPC (no filesystem context), then treat as absolute or fail
+          // wd NULL: relative pattern used as-is
           if (wd) {
             strtmp = malloc(snprintf(NULL, 0, "%s/%s", wd, dir->argv[i])+1);
             sprintf(strtmp, "%s/%s", wd, dir->argv[i]);
@@ -196,8 +172,6 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
         strcpy(strtmp, globbuf.gl_pathv[i]);
         char *dname = strdup(strtmp);
         dirname(dname);
-        // Use wd as dirname for nested relative sources? Keep dname as wd for nested
-        // But for simplicity, use dname
         nfd = fopen(globbuf.gl_pathv[i], "r");
         if (!nfd) {
           perror("Could not open config file for reading");
@@ -222,7 +196,6 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
       continue;
     }
 
-    // Dynamic handlers
     for(i = 0 ; i < ns->count ; i++) {
       if (!strcasecmp(ns->h_name[i], dir->name)) {
         dir = ns->h_fn[i](fd, dir, user);
@@ -236,14 +209,12 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
     }
 
     if (i == ns->count) {
-      // Here = not found
       fprintf(stderr, "Unknown directive: %s\n", dir->name);
       cnf_directive_free(dir);
       return CFG_RET_ERROR;
     }
   }
 
-  // Cleanup here
   if (dir) cnf_directive_free(dir);
 
   return CFG_RET_OK;

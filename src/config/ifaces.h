@@ -7,8 +7,7 @@
 
 #include "finwo/cnfparse.h"
 
-// Network interface configuration from /etc/network/interfaces
-// IPv6 is first-class: address may be v4 or v6, gateway may be v4 or v6.
+// /etc/network/interfaces model; v4 and v6 everywhere.
 
 struct iface_addr {
   char              *address; // "192.168.1.1/24" or "2001:db8::1/64"
@@ -17,9 +16,9 @@ struct iface_addr {
 };
 
 struct linkd_iface {
-  char               *name;    // e.g., "eth0", "swp1.100" -- cumulus style `iface <name>` preferred
-  char               *method;  // "static", "dhcp", "loopback", "manual" -- optional, defaults to "static" when `iface <name>` used without `inet`
-  char               *family;  // "inet", "inet6" -- optional, NULL when cumulus style
+  char               *name;
+  char               *method;  // static|dhcp|loopback|manual; NULL = static
+  char               *family;  // inet|inet6|NULL
   struct iface_addr  *addrs;
   char               *gateway;
   char               *broadcast;
@@ -31,24 +30,15 @@ struct linkd_iface {
   char               *post_up;
   char               *pre_down;
   char               *post_down;
-  char               *bridge_ports; // space-separated, e.g. "swp1 swp2"
+  char               *bridge_ports; // space-separated
   char               *bridge_stp; // "on"/"off"
   int                 bridge_vlan_aware; // -1 unset, 0 no, 1 yes
-  // VRF. Two distinct roles, deliberately separate fields:
-  //   vrf_table >= 0  -> THIS interface is a VRF device with that table id
-  //                      (`vrf-table <id|auto>`)
-  //   vrf_master      -> this interface is a MEMBER of the named VRF
-  //                      (`vrf <name>`)
-  // Both appear in every production Cumulus config we captured; a mgmt VRF is
-  // how management traffic is kept out of the table BGP populates.
-  int                 vrf_table;  // -1 unset, otherwise 1..2^31-1
-  char               *vrf_master; // NULL unset
-  int                 auto_flag; // 1 if listed in auto
+  int                 vrf_table;  // -1 unset; else iface is the VRF device
+  char               *vrf_master; // named VRF this iface joins
+  int                 auto_flag;  // `auto|allow-auto|allow-hotplug`
   struct linkd_iface  *next;
 };
 
-// Shared classification. Previously duplicated in cli/linkd.c and ipc.c, which
-// let the two drift; keep exactly one definition.
 bool iface_is_bridge(const struct linkd_iface *ifc);
 bool iface_is_vrf(const struct linkd_iface *ifc);
 bool iface_method_is(const struct linkd_iface *ifc, const char *method);

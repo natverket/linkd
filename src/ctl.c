@@ -2,14 +2,17 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "finwo/scheduler.h"
 #include "kgabis/parson.h"
 #include "rxi/log.h"
 
@@ -33,7 +36,7 @@ const char *ctl_config_path(void) {
 }
 
 // ---------------------------------------------------------------------------
-// peer gate: CAP_NET_ADMIN via pidfd -> pid -> CapEff. uid 0 always passes.
+// peer gate: pidfd -> fdinfo Pid: -> CapEff has CAP_NET_ADMIN; uid 0 passes
 
 static int pidfd_to_pid(int pidfd, pid_t *pid_out) {
   char path[64], line[256];
@@ -74,7 +77,7 @@ static int pid_has_cap_net_admin(pid_t pid) {
   return -1;
 }
 
-// Fail closed on any unreadable or unexpected shape.
+// fail closed on unreadable/unexpected peer data
 static int peer_allowed(int fd) {
   struct ucred cred;
   socklen_t len = sizeof(cred);
@@ -120,8 +123,7 @@ static void echo_id(JSON_Object *resp, const JSON_Value *id) {
   }
 }
 
-// code 0 -> result (NULL result = default {"resultType":"complete"});
-// otherwise an error object. result ownership passes in.
+// code 0 -> result (NULL = default complete); else error; result consumed
 static JSON_Value *make_response(const JSON_Value *id, JSON_Value *result,
                                  int code, const char *msg) {
   JSON_Value *v = json_value_init_object();
@@ -171,9 +173,7 @@ static void send_value(int fd, JSON_Value *v) {
   json_free_serialized_string(s);
 }
 
-// JSON Schema subset per descriptor: type "object", properties (with type),
-// required. Undeclared keys are rejected; "_meta" is always allowed (MCP
-// forward compatibility).
+// schema subset: type/properties/required; undeclared rejected, _meta allowed
 static const char *value_type_name(JSON_Value_Type t) {
   switch (t) {
   case JSONNull: return "null";
@@ -236,7 +236,7 @@ static int validate_params(const JSON_Object *schema, const JSON_Object *params,
   return 0;
 }
 
-// Dispatch one request. *reply stays NULL for notifications (no id).
+// reply NULL = notification (no id)
 static void handle_request(JSON_Value *req, JSON_Value **reply) {
   JSON_Object *o = json_value_get_object(req);
   const JSON_Value *id = o ? json_object_get_value(o, "id") : NULL;
@@ -286,7 +286,7 @@ static void handle_request(JSON_Value *req, JSON_Value **reply) {
   *reply = make_response(id, result, code, msg);
 }
 
-// All-notification batches get no response, per spec.
+// all-notification batch: no response
 static void handle_batch(int fd, JSON_Value *arr) {
   JSON_Array *a = json_value_get_array(arr);
   size_t count = json_array_get_count(a);
@@ -314,68 +314,94 @@ static void handle_batch(int fd, JSON_Value *arr) {
   json_value_free(outer);
 }
 
-// Read lines until EOF, timeout, or socket error. Owns and closes fd.
-static void ctl_serve(int fd) {
+// newline-framed requests until EOF/timeout/error; parks in sched_fd_set_await; owns fd
+void ctl_serve(int fd) {
   char line[CTL_LINE_MAX];
-  FILE *in = fdopen(fd, "r");
+  size_t len = 0;
+  int discard = 0;
 
-  if (!in) {
-    close(fd);
-    return;
-  }
+  for (;;) {
+    struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+    char chunk[4096];
+    ssize_t got;
+    ssize_t i;
 
-  while (fgets(line, sizeof(line), in)) {
-    size_t len = strlen(line);
-    JSON_Value *req, *reply = NULL;
-    int overflow = 0;
+    if (sched_fd_set_await(&pfd, 1, CTL_TIMEOUT_S * 1000) <= 0) break;
 
-    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-      line[--len] = '\0';
-    if (len == sizeof(line) - 1) {
-      int c;
-      overflow = 1;
-      while ((c = fgetc(in)) != EOF && c != '\n') {}
+    got = recv(fd, chunk, sizeof(chunk), MSG_DONTWAIT);
+    if (got == 0) break;
+    if (got < 0) {
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      break;
     }
-    if (len == 0) continue;
 
-    req = overflow ? NULL : json_parse_string(line);
-    if (!req) {
-      reply = make_response(NULL, NULL, -32700, "parse error");
-      send_value(fd, reply);
-      json_value_free(reply);
-      continue;
-    }
-    if (json_value_get_type(req) == JSONArray) {
-      handle_batch(fd, req);
-    } else {
-      handle_request(req, &reply);
-      if (reply) {
+    for (i = 0; i < got; i++) {
+      char c = chunk[i];
+      JSON_Value *req, *reply = NULL;
+
+      if (discard) {
+        if (c == '\n') discard = 0;
+        continue;
+      }
+      if (len == sizeof(line) - 1) {
+        JSON_Value *bad = make_response(NULL, NULL, -32700, "parse error");
+        send_value(fd, bad);
+        json_value_free(bad);
+        discard = (c != '\n');
+        continue;
+      }
+      if (c != '\n') {
+        line[len++] = c;
+        continue;
+      }
+      while (len > 0 && line[len - 1] == '\r') len--;
+      if (len == 0) continue;
+      line[len] = '\0';
+
+      req = json_parse_string(line);
+      if (!req) {
+        reply = make_response(NULL, NULL, -32700, "parse error");
         send_value(fd, reply);
         json_value_free(reply);
+        continue;
       }
+      if (json_value_get_type(req) == JSONArray) {
+        handle_batch(fd, req);
+      } else {
+        handle_request(req, &reply);
+        if (reply) {
+          send_value(fd, reply);
+          json_value_free(reply);
+        }
+      }
+      json_value_free(req);
     }
-    json_value_free(req);
   }
-  fclose(in);
+  close(fd);
 }
 
-static void ctl_accept(void) {
+int ctl_listener_fd(void) {
+  return listener_fd;
+}
+
+// gated blocking fd (caller closes), -1 = none/refused
+int ctl_accept(void) {
   struct timeval tv = { .tv_sec = CTL_TIMEOUT_S, .tv_usec = 0 };
   int fd;
 
-  // Blocking accepted fd: fgets must not see EAGAIN as EOF. Timeout bounds it.
+  // accepted fd stays blocking: EAGAIN would read as EOF
   fd = accept(listener_fd, NULL, NULL);
-  if (fd < 0) return;
+  if (fd < 0) return -1;
 
   if (!peer_allowed(fd)) {
     close(fd);
-    return;
+    return -1;
   }
   if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
       setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
     log_warn("ctl: setsockopt timeout: %s", strerror(errno));
   }
-  ctl_serve(fd);
+  return fd;
 }
 
 int ctl_init(const char *path) {
@@ -397,14 +423,14 @@ int ctl_init(const char *path) {
   addr.sun_family = AF_UNIX;
   strncpy(addr.sun_path, CTL_SOCKET_PATH, sizeof(addr.sun_path) - 1);
 
-  unlink(CTL_SOCKET_PATH); // stale inode from a crash
+  unlink(CTL_SOCKET_PATH); // crash remnant
   if (bind(listener_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
     log_error("ctl: bind %s: %s", CTL_SOCKET_PATH, strerror(errno));
     close(listener_fd);
     listener_fd = -1;
     return -1;
   }
-  // Access control is the capability gate; file mode must not pre-block it.
+  // file mode must not pre-block the capability gate
   if (chmod(CTL_SOCKET_PATH, 0666) != 0) {
     log_warn("ctl: chmod %s: %s", CTL_SOCKET_PATH, strerror(errno));
   }
@@ -428,19 +454,4 @@ void ctl_fini(void) {
   unlink(CTL_SOCKET_PATH);
   free(config_path);
   config_path = NULL;
-}
-
-int ctl_pollfds(struct pollfd *pfds, int max) {
-  if (listener_fd < 0 || max < 1) return 0;
-  pfds[0].fd = listener_fd;
-  pfds[0].events = POLLIN;
-  pfds[0].revents = 0;
-  return 1;
-}
-
-void ctl_dispatch(struct pollfd *pfds, int n) {
-  for (int i = 0; i < n; i++) {
-    if (pfds[i].fd != listener_fd) continue;
-    if (pfds[i].revents & POLLIN) ctl_accept();
-  }
 }

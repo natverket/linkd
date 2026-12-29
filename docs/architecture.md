@@ -108,7 +108,15 @@ this core.
   `cnf_max_octets`) are set at startup, so corrupt input fails with `E2BIG`
   rather than allocating without bound.
 
-The `interfaces` grammar (`src/config/ifaces.c`):
+The `interfaces` grammar (`src/config/ifaces.c`) targets 1:1 compatibility
+with Debian ifupdown: an `/etc/network/interfaces` written for ifupdown
+should work unmodified on linkd. Option families therefore follow the
+conventions established by ifupdown and its companion packages
+(`vlan-raw-device` from ifupdown, `bridge-*` from bridge-utils, `bond-*`
+from ifupdown's bonding support, `vxlan-*` from ifupdown2), and where
+ifupdown maps an option to a kernel attribute, linkd maps the same option
+to the same attribute through netlink. The lists below are the supported
+surface under that rule.
 
 - `auto <if>...`, `allow-auto` and `allow-hotplug <if>...` mark interfaces for
   the daemon to bring up when they appear; `iface` stanzas describe them.
@@ -117,7 +125,9 @@ The `interfaces` grammar (`src/config/ifaces.c`):
   `broadcast`, `gateway`, `mtu`, `hwaddress`, `vlan-id`, `vlan-raw-device`,
   `bridge-ports`, `bridge-stp`, `bridge-vlan-aware`, `vrf`, `vrf-table`, the
   Debian-style `vxlan-id`, `vxlan-local-addr`, `vxlan-remote-addr`,
-  `vxlan-dev`, `vxlan-port`, `vxlan-learning`, `vxlan-ttl`, and the hooks
+  `vxlan-dev`, `vxlan-port`, `vxlan-learning`, `vxlan-ttl`, the
+  Debian/Cumulus-style `bond-mode`, `bond-slaves`, `bond-primary`,
+  `bond-miimon`, and the hooks
   `pre-up`, `post-up`, `pre-down`, `post-down`, `up`, `down`.
 - Dot notation implies a VLAN: `eth0.100` gets `vlan_id 100` without an explicit
   `vlan-raw-device`.
@@ -129,6 +139,14 @@ The `interfaces` grammar (`src/config/ifaces.c`):
   4789), `vxlan-learning` on/off, `vxlan-ttl`. A VXLAN named by `auto` or
   `allow-hotplug` is created when the daemon brings it up, like any other
   device the config declares.
+- A stanza with `bond-mode`/`bond-slaves` describes a bonding master. The
+  configure procedure creates it through the kernel when the interface comes
+  up (type `bond`, mode attribute), then enslaves the `bond-slaves` members;
+  the remaining `bond-*` options map to their same-named kernel bonding
+  attributes (`bond-primary`, `bond-miimon`, and the rest), with unspecified
+  attributes keeping kernel defaults. A bond named by `auto` or
+  `allow-hotplug` is brought up like any other declared device, and members
+  come up under it.
 - `vrf-table auto` allocates a free table id; reserved ids (default, main,
   local) are rejected.
 

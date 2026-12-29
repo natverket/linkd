@@ -7,6 +7,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "finwo/sched-sem.h"
 #include "rxi/log.h"
 
 #include "config/daemon.h"
@@ -30,7 +31,7 @@ static char *render(const char *src, const char *ifname) {
   size_t n    = 0;
   for (const char *p = src; (p = strstr(p, TOKEN)) != NULL; p += TOKEN_LEN) n++;
 
-  // Subtract before adding: ifname may be shorter than the token.
+  // subtract first: ifname may be shorter than TOKEN
   size_t len = strlen(src) - (n * TOKEN_LEN) + (n * ilen);
   char  *out = malloc(len + 1);
   if (!out) {
@@ -74,10 +75,17 @@ static char *find_in_path(const char *bin) {
 
 // ---------------------------------------------------------------------------
 
-// poll(2) is never restarted, so this drops nl_run out of its wait and the
-// reap at the top of that loop runs immediately. SA_RESTART keeps the
-// blocking waitpid in plugin.c from being interrupted.
-static void sigchld_noop(int sig) { (void)sig; }
+// SIGCHLD -> sem wake; SA_RESTART keeps waitpid intact
+static struct sched_sem chld_sem;
+
+struct sched_sem *dhcp_sem(void) {
+  return &chld_sem;
+}
+
+static void sigchld_handler(int sig) {
+  (void)sig;
+  sched_sem_signal(&chld_sem, 1);
+}
 
 static void arm_sigchld(void) {
   static int armed = 0;
@@ -86,7 +94,7 @@ static void arm_sigchld(void) {
 
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
-  sa.sa_handler = sigchld_noop;
+  sa.sa_handler = sigchld_handler;
   sa.sa_flags   = SA_RESTART;
   sigemptyset(&sa.sa_mask);
   if (sigaction(SIGCHLD, &sa, NULL) != 0) {
@@ -209,8 +217,7 @@ void dhcp_stop_all(void) {
   }
 }
 
-// Loud: the address survives until the lease expires, so the breakage is
-// otherwise invisible for hours.
+// silent until lease expiry, so report dead clients loudly
 void dhcp_reap(void) {
   struct dhcp_proc *p = procs;
   while (p) {

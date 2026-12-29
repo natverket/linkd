@@ -14,8 +14,7 @@ WARN+=-Wmissing-prototypes -Wstrict-prototypes
 CFLAGS?=$(WARN) -O2
 LDFLAGS?=
 
-# Drop unreferenced code: dependencies export whole libraries, of which we use
-# a part (pbkdf2 also ships SHA-1).
+# deps export whole libs; gc drops unused parts
 CFLAGS +=-ffunction-sections -fdata-sections
 LDFLAGS+=-Wl,--gc-sections
 
@@ -24,19 +23,22 @@ INCLUDES+=-I src
 
 include lib/.dep/config.mk
 
-# Target-specific overrides, optional.
-# Supplied by target/<target>/Makefile.target
+# optional overlay: target/<target>/Makefile.target
 -include Makefile.target
 
 CFLAGS+=$(INCLUDES)
 
 OBJ:=$(SRC:.c=.o)
+OBJ:=$(OBJ:.S=.o)
 
 .PHONY: default
 default: $(BIN)
 
 %.o: %.c $(LIBS)
 	$(CC) $(CFLAGS) $(@:.o=.c) -D__NAME=\"$(BIN)\" -D__TARGET=\"$(TARGET)\" -c -o $@
+
+%.o: %.S $(LIBS)
+	$(CC) $(CFLAGS) $(@:.o=.S) -c -o $@
 
 $(BIN): $(OBJ)
 	$(CC) $(CFLAGS) $(OBJ) $(LDFLAGS) -o $@

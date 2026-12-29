@@ -3,7 +3,8 @@ linkd
 
 A network interface management daemon and an `ifupdown` replacement. It reads
 `/etc/network/interfaces` and `/etc/network/interfaces.d/*` and applies that
-configuration to the kernel.
+configuration to the kernel. Those files are ifupdown-compatible: an
+interfaces config written for Debian ifupdown works unmodified.
 
 linkd also replaces `iproute2`: the `ip` and `route` tools are built in and
 program the kernel directly. The daemon watches kernel events (interfaces

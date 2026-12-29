@@ -15,7 +15,8 @@ build/${TARGET}/${BIN}: build/${TARGET} $(WATCH)
 	cd build/${TARGET} && dep install
 	$(MAKE) --directory build/${TARGET} TARGET=${TARGET}
 
-build/${TARGET}: $(WATCH)
+build/${TARGET}: $(WATCH) src
+	rm -rf build/${TARGET}/src
 	mkdir -p build/${TARGET}
 	cp -rT src/              build/${TARGET}/src
 	cp -rT target/common/    build/${TARGET}
@@ -31,6 +32,7 @@ clean:
 
 # Never let the catch-all try to rebuild the makefiles themselves
 Makefile: ;
+src: ;
 
 # Forward any other goal verbatim into the assembled target tree
 .PHONY: FORCE

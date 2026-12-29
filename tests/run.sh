@@ -6,8 +6,7 @@
 #
 # linkd's own tests never boot a machine. Anything that needs a running system
 # -- bridges, VLANs, VRFs, addressing against a real kernel -- is an
-# integration test and lives in the consuming OS repo, because it needs a
-# rootfs and a VM that this repo has no business building.
+# integration test under tests/integration/ and needs a Linux host.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 

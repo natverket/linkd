@@ -1,12 +1,16 @@
 #define _GNU_SOURCE
 
-#include <signal.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <net/if.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef __cplusplus
@@ -14,6 +18,8 @@ extern "C" {
 #endif
 
 #include "cofyc/argparse.h"
+#include "finwo/sched-sem.h"
+#include "finwo/scheduler.h"
 #include "rxi/log.h"
 
 #include "config/daemon.h"
@@ -29,18 +35,38 @@ static const char *const usage[] = {
   NULL,
 };
 
+#define STACK_MIRROR  (136 * 1024)
+#define STACK_CONTROL (8 * 1024)
+#define STACK_CONN    (176 * 1024)
+#define STACK_DHCP    (8 * 1024)
+#define STACK_SIGNAL  (8 * 1024)
+
+#define MIRROR_WAIT_MS    30000
+#define CONN_TASKS_MAX    64
+
+struct conn_slot {
+  sched_task_t *task;
+  int           fd;
+};
+
+static struct {
+  int   nl_fd;
+  int   resync_interval;
+  int   sig_pipe[2];
+  int   ctl_ok;
+  int   fatal;
+  volatile sig_atomic_t stop;
+  sched_task_t *mirror;
+  sched_task_t *control;
+  sched_task_t *dhcp;
+  sched_task_t *signal;
+  struct conn_slot conns[CONN_TASKS_MAX];
+} dm;
+
 static FILE *log_file;
 static char *log_path;
-static volatile sig_atomic_t sighup_received;
 
 static void logfile_callback(log_Event *ev) {
-  if (sighup_received) {
-    sighup_received = 0;
-    if (log_path && log_file) {
-      fclose(log_file);
-      log_file = fopen(log_path, "a");
-    }
-  }
   if (log_file) {
     char buf[64];
     buf[strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", ev->time)] = '\0';
@@ -51,17 +77,36 @@ static void logfile_callback(log_Event *ev) {
   }
 }
 
-static void sighup_handler(int sig) {
-  (void)sig;
-  sighup_received = 1;
+static void logfile_reopen(void) {
+  if (log_path && log_file) {
+    fclose(log_file);
+    log_file = fopen(log_path, "a");
+  }
 }
 
-static void stop_handler(int sig) {
-  (void)sig;
-  nl_request_stop();
+static void signal_handler(int sig) {
+  int saved = errno;
+  char c = (char)sig;
+  if (write(dm.sig_pipe[1], &c, 1) < 0) {}
+  errno = saved;
 }
 
-// Atomic publish: tmp + rename, no half file observed.
+static void daemon_stop(void) {
+  int i;
+
+  dm.stop = 1;
+  sched_remove(dm.mirror);
+  sched_remove(dm.control);
+  sched_remove(dm.dhcp);
+  sched_remove(dm.signal);
+  dm.mirror = dm.control = dm.dhcp = dm.signal = NULL;
+  for (i = 0; i < CONN_TASKS_MAX; i++) {
+    sched_remove(dm.conns[i].task);
+    dm.conns[i].task = NULL;
+    dm.conns[i].fd = -1;
+  }
+}
+
 static int ready_publish(const char *path) {
   char tmp[1024];
   FILE *fd;
@@ -88,6 +133,130 @@ static void ready_remove(const char *path) {
   unlink(path);
 }
 
+static long elapsed_ms(const struct timespec *a, const struct timespec *b) {
+  return (b->tv_sec - a->tv_sec) * 1000L + (b->tv_nsec - a->tv_nsec) / 1000000L;
+}
+
+static void task_mirror(void *udata) {
+  int fd = dm.nl_fd;
+  struct timespec last_resync;
+
+  (void)udata;
+  clock_gettime(CLOCK_MONOTONIC, &last_resync);
+
+  while (!dm.stop) {
+    struct timespec now;
+    struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+    long wait_ms = MIRROR_WAIT_MS;
+    int n, r;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (dm.resync_interval > 0) {
+      long remain = dm.resync_interval * 1000L - elapsed_ms(&last_resync, &now);
+      if (remain <= 0) {
+        if (nl_resync(fd) != 0) {
+          log_warn("netlink: periodic resync failed, retrying once");
+          if (nl_resync(fd) != 0) log_error("netlink: periodic resync retry failed");
+        }
+        clock_gettime(CLOCK_MONOTONIC, &last_resync);
+        continue;
+      }
+      if (remain < wait_ms) wait_ms = remain;
+    }
+
+    n = sched_fd_set_await(&pfd, 1, (int)wait_ms);
+    if (n < 0 || dm.stop) break;
+    if (n == 0 || !(pfd.revents & POLLIN)) continue;
+
+    r = nl_events_drain(fd);
+    if (r < 0) {
+      dm.fatal = 1;
+      daemon_stop();
+      break;
+    }
+    if (r == 1) clock_gettime(CLOCK_MONOTONIC, &last_resync);
+  }
+}
+
+static void task_conn(void *udata) {
+  struct conn_slot *s = udata;
+  ctl_serve(s->fd);
+  s->task = NULL;
+  s->fd = -1;
+}
+
+static void conn_spawn(int fd) {
+  struct sched_opts opts;
+  sched_task_t *t;
+  int i;
+
+  for (i = 0; i < CONN_TASKS_MAX; i++) {
+    if (!dm.conns[i].task) break;
+  }
+  if (i == CONN_TASKS_MAX) {
+    log_warn("ctl: connection table full, dropping");
+    close(fd);
+    return;
+  }
+  opts.stack_size = STACK_CONN;
+  opts.udata = &dm.conns[i];
+  t = sched_create(task_conn, &opts);
+  if (!t) {
+    log_error("ctl: task spawn failed");
+    close(fd);
+    return;
+  }
+  dm.conns[i].task = t;
+  dm.conns[i].fd = fd;
+}
+
+static void task_control(void *udata) {
+  (void)udata;
+  while (!dm.stop) {
+    struct pollfd pfd = { .fd = ctl_listener_fd(), .events = POLLIN, .revents = 0 };
+    int fd;
+    if (sched_fd_set_await(&pfd, 1, -1) <= 0) break;
+    if (!(pfd.revents & POLLIN)) continue;
+    if (dm.stop) break;
+    fd = ctl_accept();
+    if (fd >= 0) conn_spawn(fd);
+  }
+}
+
+static void task_dhcp(void *udata) {
+  (void)udata;
+  while (!dm.stop) {
+    if (sched_sem_await(dhcp_sem()) != 0) break;
+    dhcp_reap();
+  }
+}
+
+static void task_signal(void *udata) {
+  (void)udata;
+  while (!dm.stop) {
+    char c;
+    if (sched_fd_await(dm.sig_pipe[0], POLLIN) != 0) break;
+    while (read(dm.sig_pipe[0], &c, 1) == 1) {
+      if (c == SIGHUP) logfile_reopen();
+      else daemon_stop();
+    }
+  }
+}
+
+static sched_task_t *task_spawn(sched_task_fn fn, void *udata, size_t stack, const char *name) {
+  struct sched_opts opts;
+  sched_task_t *t;
+
+  opts.stack_size = stack;
+  opts.udata = udata;
+  t = sched_create(fn, &opts);
+  if (!t) {
+    log_error("sched: %s task spawn failed", name);
+    return NULL;
+  }
+  return t;
+}
+
 static int main_linkd(int argc, const char **argv) {
   char *config_path = NULL;
   static char loglevel_default[] = "info";
@@ -95,21 +264,18 @@ static int main_linkd(int argc, const char **argv) {
   char *loglevel = loglevel_default;
   char *logfile_path = NULL;
   char *ready_file = ready_default;
-  int   resync_interval = 60;
-  int   nl_fd = -1;
-  int   rc = 0;
+  int nl_fd;
 
   struct argparse_option options[] = {
     OPT_HELP(),
     OPT_STRING('c', "config", &config_path, "Configuration file (default: " LINKD_CONFIG_PATH ")", NULL, 0, 0),
     OPT_STRING('v', "verbosity", &loglevel, "log verbosity: fatal,error,warn,info,debug,trace (default: info)", NULL, 0, 0),
     OPT_STRING(0, "log", &logfile_path, "also write log to file (SIGHUP reopens for logrotate)", NULL, 0, 0),
-    OPT_INTEGER(0, "resync-interval", &resync_interval, "seconds between full resyncs (0 disables timer)", NULL, 0, 0),
+    OPT_INTEGER(0, "resync-interval", &dm.resync_interval, "seconds between full resyncs (0 disables timer)", NULL, 0, 0),
     OPT_STRING(0, "ready-file", &ready_file, "readiness file to publish after initial resync (empty disables)", NULL, 0, 0),
     OPT_END(),
   };
 
-  // Initialize components
   daemon_cfg_register();
   ifaces_register();
 
@@ -147,7 +313,6 @@ static int main_linkd(int argc, const char **argv) {
 
   log_file = NULL;
   log_path = NULL;
-  sighup_received = 0;
 
   if (logfile_path && logfile_path[0]) {
     log_path = strdup(logfile_path);
@@ -161,14 +326,19 @@ static int main_linkd(int argc, const char **argv) {
     }
   }
 
-  if (resync_interval < 0) {
+  if (dm.resync_interval < 0) {
     log_error("--resync-interval must be >= 0");
     return 1;
   }
 
-  signal(SIGHUP, sighup_handler);
-  signal(SIGINT, stop_handler);
-  signal(SIGTERM, stop_handler);
+  dm.sig_pipe[0] = dm.sig_pipe[1] = -1;
+  if (pipe2(dm.sig_pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+    log_error("pipe2: %s", strerror(errno));
+    return 1;
+  }
+  signal(SIGHUP, signal_handler);
+  signal(SIGINT, signal_handler);
+  signal(SIGTERM, signal_handler);
   signal(SIGPIPE, SIG_IGN);
 
   if (daemon_cfg_load(config_path) < 0) {
@@ -188,27 +358,23 @@ static int main_linkd(int argc, const char **argv) {
     }
   }
 
-  // Startup order is fixed: ctl -> nl_open -> apply -> resync -> ready ->
-  // event loop. Downstream services gate on the ready file.
-  if (ctl_init(config_path) != 0) {
-    log_warn("ctl: init failed, reload will not be available");
-  }
-
   nl_fd = nl_open();
   if (nl_fd < 0) {
-    ctl_fini();
+    ifaces_free();
+    return 1;
+  }
+  if (nl_resync(nl_fd) != 0) {
+    log_fatal("netlink: initial dump failed");
+    close(nl_fd);
     ifaces_free();
     return 1;
   }
 
-  // After nl_open so the resync below observes what this creates.
   nl_apply_configured();
 
-  // Never publish readiness on partial state; the supervisor retries.
   if (nl_resync(nl_fd) != 0) {
     log_fatal("netlink: initial resync failed");
     close(nl_fd);
-    ctl_fini();
     ifaces_free();
     return 1;
   }
@@ -216,25 +382,43 @@ static int main_linkd(int argc, const char **argv) {
   if (ready_file && *ready_file) {
     if (ready_publish(ready_file) != 0) {
       close(nl_fd);
-      ctl_fini();
       ifaces_free();
       return 1;
     }
     log_info("ready: published %s", ready_file);
   }
 
-  rc = nl_run(nl_fd, resync_interval);
+  if (ctl_init(config_path) != 0) {
+    log_warn("ctl: init failed, reload will not be available");
+  } else {
+    dm.ctl_ok = 1;
+  }
+
+  sched_init();
+  dm.nl_fd = nl_fd;
+  dm.mirror = task_spawn(task_mirror, NULL, STACK_MIRROR, "mirror");
+  if (dm.ctl_ok) dm.control = task_spawn(task_control, NULL, STACK_CONTROL, "control");
+  dm.dhcp = task_spawn(task_dhcp, NULL, STACK_DHCP, "dhcp");
+  dm.signal = task_spawn(task_signal, NULL, STACK_SIGNAL, "signal");
+  if (!dm.mirror || (dm.ctl_ok && !dm.control) || !dm.dhcp || !dm.signal) {
+    dm.fatal = 1;
+    daemon_stop();
+  }
+
+  sched_main();
+
   close(nl_fd);
   ctl_fini();
-
   ready_remove(ready_file);
   dhcp_stop_all();
   ifaces_free();
+  close(dm.sig_pipe[0]);
+  close(dm.sig_pipe[1]);
 
   if (log_file) fclose(log_file);
   free(log_path);
 
-  return rc < 0 ? 1 : 0;
+  return dm.fatal ? 1 : 0;
 }
 
 __attribute__((constructor))
