@@ -8,7 +8,7 @@
 // Multicall: last path element of argv[0] selects which main runs. Commands
 // self-register from constructors in src/cli/.
 
-static const char *AVAILABLE = "linkd, linkctl, ifup, ifdown, ifquery, ifreload";
+static const char *AVAILABLE = "linkd, linkctl, ifup, ifdown, ifquery, ifreload, ip, route";
 
 int main(int argc, const char *argv[]) {
   const char *slash = argv[0] ? strrchr(argv[0], '/') : NULL;

@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <linux/if_addr.h>
 #include <linux/if_link.h>
+#include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -33,7 +35,7 @@ static int rtnl_open(void) {
   return fd;
 }
 
-static int rtnl_talk(struct nlmsghdr *nh) {
+static int rtnl_talk_ex(struct nlmsghdr *nh, int tolerate_eexist) {
   int fd = rtnl_open();
   if (fd < 0) return -1;
 
@@ -71,7 +73,7 @@ static int rtnl_talk(struct nlmsghdr *nh) {
         return 0; // ACK
       } else {
         // EEXIST is success for idempotent applies
-        if (err->error == -EEXIST) {
+        if (err->error == -EEXIST && tolerate_eexist) {
           log_debug("rtnl: NLMSGERR EEXIST (treating as success)");
           close(fd);
           return 0;
@@ -86,6 +88,10 @@ static int rtnl_talk(struct nlmsghdr *nh) {
   }
   close(fd);
   return 0;
+}
+
+static int rtnl_talk(struct nlmsghdr *nh) {
+  return rtnl_talk_ex(nh, 1);
 }
 
 static int addattr_l(struct nlmsghdr *n, int maxlen, int type, const void *data, int alen) {
@@ -606,6 +612,17 @@ static int rtnl_read(int fd, int (*on_msg)(struct nlmsghdr *, void *), void *ud)
   }
 }
 
+// colon-separated hex, iproute2 ll_addr_n2a shape
+static void lladdr_to_text(const unsigned char *a, int n, char *out, size_t len) {
+  size_t used = 0;
+  out[0] = '\0';
+  for (int i = 0; i < n; i++) {
+    int w = snprintf(out + used, len - used, i ? ":%02x" : "%02x", a[i]);
+    if (w <= 0 || (size_t)w >= len - used) break;
+    used += (size_t)w;
+  }
+}
+
 static void info_from_link(struct nlmsghdr *h, struct rtnl_link_info *out) {
   struct ifinfomsg *ifi = NLMSG_DATA(h);
   struct rtattr *tb[IFLA_MAX + 1];
@@ -616,20 +633,26 @@ static void info_from_link(struct nlmsghdr *h, struct rtnl_link_info *out) {
 
   out->index = ifi->ifi_index;
   out->flags = ifi->ifi_flags;
+  out->type = ifi->ifi_type;
+  out->operstate = -1;
+  out->linkmode = -1;
   if (tb[IFLA_IFNAME])
     snprintf(out->name, sizeof(out->name), "%s", (char *)RTA_DATA(tb[IFLA_IFNAME]));
   if (tb[IFLA_MTU]) memcpy(&out->mtu, RTA_DATA(tb[IFLA_MTU]), sizeof(int));
-  if (tb[IFLA_ADDRESS]) {
-    unsigned char *a = RTA_DATA(tb[IFLA_ADDRESS]);
-    int n = (int)RTA_PAYLOAD(tb[IFLA_ADDRESS]);
-    char *p = out->hwaddr;
-    size_t used = 0;
-    for (int i = 0; i < n; i++) {
-      int w = snprintf(p + used, sizeof(out->hwaddr) - used, i ? ":%02x" : "%02x", a[i]);
-      if (w <= 0 || (size_t)w >= sizeof(out->hwaddr) - used) break;
-      used += (size_t)w;
-    }
-  }
+  if (tb[IFLA_ADDRESS])
+    lladdr_to_text(RTA_DATA(tb[IFLA_ADDRESS]), (int)RTA_PAYLOAD(tb[IFLA_ADDRESS]),
+                   out->hwaddr, sizeof(out->hwaddr));
+  if (tb[IFLA_BROADCAST])
+    lladdr_to_text(RTA_DATA(tb[IFLA_BROADCAST]), (int)RTA_PAYLOAD(tb[IFLA_BROADCAST]),
+                   out->broadcast, sizeof(out->broadcast));
+  if (tb[IFLA_TXQLEN]) memcpy(&out->txq_len, RTA_DATA(tb[IFLA_TXQLEN]), sizeof(out->txq_len));
+  if (tb[IFLA_GROUP]) memcpy(&out->group, RTA_DATA(tb[IFLA_GROUP]), sizeof(out->group));
+  if (tb[IFLA_MASTER]) memcpy(&out->master_if, RTA_DATA(tb[IFLA_MASTER]), sizeof(out->master_if));
+  if (tb[IFLA_LINK]) memcpy(&out->link_if, RTA_DATA(tb[IFLA_LINK]), sizeof(out->link_if));
+  if (tb[IFLA_OPERSTATE]) out->operstate = (int)*(unsigned char *)RTA_DATA(tb[IFLA_OPERSTATE]);
+  if (tb[IFLA_LINKMODE]) out->linkmode = (int)*(unsigned char *)RTA_DATA(tb[IFLA_LINKMODE]);
+  if (tb[IFLA_QDISC])
+    snprintf(out->qdisc, sizeof(out->qdisc), "%s", (char *)RTA_DATA(tb[IFLA_QDISC]));
 }
 
 struct links_ctx {
@@ -715,7 +738,8 @@ static int dump_links_addrs(int want_index, struct links_ctx *ctx) {
   memset(&req, 0, sizeof(req));
   req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
   req.nh.nlmsg_type = RTM_GETLINK;
-  req.nh.nlmsg_flags = NLM_F_REQUEST;
+  // index 0 is not a valid single get: the all-links walk must be a dump
+  req.nh.nlmsg_flags = NLM_F_REQUEST | (want_index ? 0 : NLM_F_DUMP);
   req.nh.nlmsg_seq = 1;
   req.m.ifi.ifi_family = AF_UNSPEC;
   req.m.ifi.ifi_index = (unsigned)want_index;
@@ -766,4 +790,625 @@ int rtnl_links_query(int (*on_link)(const struct rtnl_link_info *info, void *ud)
   }
   free(ctx.arr);
   return rc;
+}
+
+// ---------------------------------------------------------------------------
+// Tool paths: strict acks (EEXIST surfaces), structured addr/route/neigh reads.
+
+int rtnl_link_set_name(const char *ifname, const char *newname) {
+  unsigned ifindex = if_nametoindex(ifname);
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct ifinfomsg *ifi;
+
+  if (!ifindex) return -1;
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifi));
+  nh->nlmsg_type = RTM_NEWLINK;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  ifi = NLMSG_DATA(nh);
+  ifi->ifi_family = AF_UNSPEC;
+  ifi->ifi_index = ifindex;
+  // UAPI has no IFLA_NEW_IFNAME: do_setlink renames via IFLA_IFNAME
+  addattr_l(nh, sizeof(buf), IFLA_IFNAME, newname, (int)strlen(newname) + 1);
+  return rtnl_talk_ex(nh, 0);
+}
+
+static void addr_to_text(int family, const void *bytes, char *out, size_t len) {
+  out[0] = '\0';
+  if (family == AF_INET || family == AF_INET6)
+    inet_ntop(family, bytes, out, (socklen_t)len);
+}
+
+// colon-separated hex pairs -> bytes
+static int lladdr_parse(const char *text, unsigned char *out, size_t cap, int *outlen) {
+  const char *p = text;
+  int n = 0;
+
+  if (!*p) return -1;
+  for (;;) {
+    char *end;
+    unsigned long v = strtoul(p, &end, 16);
+    if (end == p || v > 0xff || (size_t)n >= cap) return -1;
+    out[n++] = (unsigned char)v;
+    if (*end == '\0') break;
+    if (*end != ':' || end[1] == '\0') return -1;
+    p = end + 1;
+  }
+  *outlen = n;
+  return 0;
+}
+
+static int default_addr_scope(int family, const unsigned char *addr) {
+  if (family == AF_INET && addr[0] == 127) return RT_SCOPE_HOST;
+  if (family == AF_INET6) {
+    struct in6_addr a6;
+    memcpy(&a6, addr, sizeof(a6));
+    if (IN6_IS_ADDR_LINKLOCAL(&a6)) return RT_SCOPE_LINK;
+  }
+  return RT_SCOPE_UNIVERSE;
+}
+
+int rtnl_addr_add_ex(const char *ifname, const char *address,
+    const char *label, int scope) {
+  unsigned ifindex = if_nametoindex(ifname);
+  int family, prefixlen;
+  unsigned char addr[16];
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct ifaddrmsg *ifa;
+  int alen;
+
+  if (!ifindex) { errno = ENODEV; return -1; }
+  if (parse_addr(address, NULL, &family, addr, &prefixlen) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (!strchr(address, '/')) { errno = EINVAL; return -1; }
+  alen = family == AF_INET ? 4 : 16;
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifa));
+  nh->nlmsg_type = RTM_NEWADDR;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
+  ifa = NLMSG_DATA(nh);
+  ifa->ifa_family = (unsigned char)family;
+  ifa->ifa_prefixlen = (unsigned char)prefixlen;
+  ifa->ifa_scope = (unsigned char)(scope >= 0 ? scope : default_addr_scope(family, addr));
+  ifa->ifa_index = ifindex;
+  addattr_l(nh, sizeof(buf), IFA_LOCAL, addr, alen);
+  addattr_l(nh, sizeof(buf), IFA_ADDRESS, addr, alen);
+  if (label) addattr_l(nh, sizeof(buf), IFA_LABEL, label, (int)strlen(label) + 1);
+  return rtnl_talk_ex(nh, 0);
+}
+
+int rtnl_addr_del_ex(const char *ifname, const char *address) {
+  unsigned ifindex = if_nametoindex(ifname);
+  int family, prefixlen;
+  unsigned char addr[16];
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct ifaddrmsg *ifa;
+  int alen;
+
+  if (!ifindex) { errno = ENODEV; return -1; }
+  if (parse_addr(address, NULL, &family, addr, &prefixlen) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  alen = family == AF_INET ? 4 : 16;
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifa));
+  nh->nlmsg_type = RTM_DELADDR;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  ifa = NLMSG_DATA(nh);
+  ifa->ifa_family = (unsigned char)family;
+  ifa->ifa_prefixlen = (unsigned char)prefixlen;
+  ifa->ifa_index = ifindex;
+  addattr_l(nh, sizeof(buf), IFA_LOCAL, addr, alen);
+  return rtnl_talk_ex(nh, 0);
+}
+
+static void addr_rec_from_msg(struct nlmsghdr *h, struct rtnl_addr_rec *rec) {
+  struct ifaddrmsg *ifa = NLMSG_DATA(h);
+  struct rtattr *tb[IFA_MAX + 1];
+  int len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifa)));
+  const void *local;
+  int alen;
+
+  memset(rec, 0, sizeof(*rec));
+  rec->proto = -1;
+  if (len < 0) return;
+  parse_rtattr(tb, IFA_MAX, IFA_RTA(ifa), len);
+
+  rec->family = ifa->ifa_family;
+  rec->prefixlen = ifa->ifa_prefixlen;
+  rec->scope = ifa->ifa_scope;
+  rec->flags = ifa->ifa_flags;
+  rec->ifindex = ifa->ifa_index;
+  alen = rec->family == AF_INET ? 4 : 16;
+  if (tb[IFA_FLAGS] && RTA_PAYLOAD(tb[IFA_FLAGS]) >= (int)sizeof(rec->flags))
+    memcpy(&rec->flags, RTA_DATA(tb[IFA_FLAGS]), sizeof(rec->flags));
+  local = tb[IFA_LOCAL] ? RTA_DATA(tb[IFA_LOCAL])
+        : (tb[IFA_ADDRESS] ? RTA_DATA(tb[IFA_ADDRESS]) : NULL);
+  if (!local) return;
+  addr_to_text(rec->family, local, rec->local, sizeof(rec->local));
+  if (tb[IFA_ADDRESS] && RTA_PAYLOAD(tb[IFA_ADDRESS]) >= (size_t)alen &&
+      memcmp(RTA_DATA(tb[IFA_ADDRESS]), local, (size_t)alen))
+    addr_to_text(rec->family, RTA_DATA(tb[IFA_ADDRESS]), rec->peer, sizeof(rec->peer));
+  if (tb[IFA_BROADCAST])
+    addr_to_text(rec->family, RTA_DATA(tb[IFA_BROADCAST]), rec->broadcast, sizeof(rec->broadcast));
+  if (tb[IFA_LABEL])
+    snprintf(rec->label, sizeof(rec->label), "%s", (char *)RTA_DATA(tb[IFA_LABEL]));
+  if (tb[IFA_PROTO]) rec->proto = (int)*(unsigned char *)RTA_DATA(tb[IFA_PROTO]);
+  if (tb[IFA_CACHEINFO] &&
+      RTA_PAYLOAD(tb[IFA_CACHEINFO]) >= (int)sizeof(struct ifa_cacheinfo)) {
+    struct ifa_cacheinfo *ci = RTA_DATA(tb[IFA_CACHEINFO]);
+    rec->has_cache = 1;
+    rec->preferred_lft = ci->ifa_prefered;
+    rec->valid_lft = ci->ifa_valid;
+  }
+}
+
+struct addr_walk {
+  int (*cb)(const struct rtnl_addr_rec *, void *);
+  void *ud;
+};
+
+static int addr_walk_msg(struct nlmsghdr *h, void *ud) {
+  struct addr_walk *w = ud;
+  struct rtnl_addr_rec rec;
+
+  if (h->nlmsg_type != RTM_NEWADDR) return 0;
+  addr_rec_from_msg(h, &rec);
+  if (!rec.local[0]) return 0;
+  return w->cb(&rec, w->ud);
+}
+
+int rtnl_addr_dump(int family,
+    int (*on_addr)(const struct rtnl_addr_rec *, void *), void *ud) {
+  struct {
+    struct nlmsghdr nh;
+    struct rtgenmsg gen;
+  } req;
+  struct addr_walk w = { on_addr, ud };
+  int fd, rc;
+
+  memset(&req, 0, sizeof(req));
+  req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(req.gen));
+  req.nh.nlmsg_type = RTM_GETADDR;
+  req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+  req.nh.nlmsg_seq = 1;
+  req.gen.rtgen_family = (unsigned char)family;
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+  if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else {
+    rc = rtnl_read(fd, addr_walk_msg, &w);
+  }
+  close(fd);
+  return rc;
+}
+
+struct flush_ctx {
+  unsigned int ifindex;
+  int deleted;
+  int failed;
+};
+
+static int flush_on_addr(const struct rtnl_addr_rec *rec, void *ud) {
+  struct flush_ctx *fc = ud;
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct ifaddrmsg *ifa;
+  int family, prefixlen;
+  unsigned char addr[16];
+  int alen;
+
+  if (rec->ifindex != fc->ifindex) return 0;
+  if (parse_addr(rec->local, NULL, &family, addr, &prefixlen) != 0) return -1;
+  alen = family == AF_INET ? 4 : 16;
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ifa));
+  nh->nlmsg_type = RTM_DELADDR;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  ifa = NLMSG_DATA(nh);
+  ifa->ifa_family = (unsigned char)family;
+  ifa->ifa_prefixlen = (unsigned char)rec->prefixlen;
+  ifa->ifa_index = rec->ifindex;
+  addattr_l(nh, sizeof(buf), IFA_LOCAL, addr, alen);
+  if (rtnl_talk_ex(nh, 0) != 0) {
+    // vanished between dump and delete: not a flush failure
+    if (errno == EADDRNOTAVAIL || errno == ESRCH) return 0;
+    fc->failed = 1;
+    return -1;
+  }
+  fc->deleted++;
+  return 0;
+}
+
+int rtnl_addr_flush(const char *ifname) {
+  struct flush_ctx fc = { 0, 0, 0 };
+  int round;
+
+  fc.ifindex = if_nametoindex(ifname);
+  if (!fc.ifindex) return -1;
+  for (round = 0; round < 16; round++) {
+    int before = fc.deleted;
+    if (rtnl_addr_dump(AF_UNSPEC, flush_on_addr, &fc) != 0) return -1;
+    if (fc.deleted == before) break;
+  }
+  if (fc.failed) return -1;
+  return fc.deleted;
+}
+
+static void rtm_fill_table(struct nlmsghdr *nh, int maxlen, struct rtmsg *rtm,
+    unsigned int table) {
+  if (table > 255) {
+    rtm->rtm_table = RT_TABLE_COMPAT;
+    addattr_l(nh, maxlen, RTA_TABLE, &table, sizeof(table));
+  } else {
+    rtm->rtm_table = (unsigned char)table;
+  }
+}
+
+// iproute2 default-scope policy (unset scope): v6 universe; v4 local/nat host,
+// broadcast/multicast/anycast link, gw-less unicast link, unicast del nowhere
+static int route_default_scope(int cmd, int family, const struct rtnl_route_req *req) {
+  int type = req->type ? req->type : RTN_UNICAST;
+
+  if (family != AF_INET) return RT_SCOPE_UNIVERSE;
+  switch (type) {
+  case RTN_LOCAL:
+  case RTN_NAT:       return RT_SCOPE_HOST;
+  case RTN_BROADCAST:
+  case RTN_MULTICAST:
+  case RTN_ANYCAST:   return RT_SCOPE_LINK;
+  case RTN_UNICAST:
+    if (cmd == RTM_DELROUTE) return RT_SCOPE_NOWHERE;
+    return req->via ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
+  default:          return RT_SCOPE_UNIVERSE;
+  }
+}
+
+int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct rtmsg *rtm;
+  unsigned char dst[16] = {0}, gw[16] = {0}, src[16] = {0};
+  int family = req->family;
+  int dst_len = req->dst_len;
+  int alen, f, pl;
+  unsigned ifindex = 0;
+
+  if (family != AF_INET && family != AF_INET6) { errno = EAFNOSUPPORT; return -1; }
+  alen = family == AF_INET ? 4 : 16;
+
+  if (req->dst && req->dst[0] && strcmp(req->dst, "default")) {
+    if (parse_addr(req->dst, NULL, &f, dst, &pl) != 0 || f != family) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (dst_len < 0) dst_len = pl;
+  } else if (dst_len < 0) {
+    dst_len = 0;
+  }
+  if (req->via) {
+    if (parse_addr(req->via, NULL, &f, gw, &pl) != 0 || f != family) {
+      errno = EINVAL;
+      return -1;
+    }
+  }
+  if (req->src) {
+    if (parse_addr(req->src, NULL, &f, src, &pl) != 0 || f != family) {
+      errno = EINVAL;
+      return -1;
+    }
+  }
+  if (req->dev) {
+    ifindex = if_nametoindex(req->dev);
+    if (!ifindex) return -1;
+  }
+
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*rtm));
+  nh->nlmsg_type = cmd;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;
+  rtm = NLMSG_DATA(nh);
+  rtm->rtm_family = (unsigned char)family;
+  rtm->rtm_dst_len = (unsigned char)dst_len;
+  rtm->rtm_protocol = RTPROT_BOOT;
+  rtm->rtm_scope = (unsigned char)route_default_scope(cmd, family, req);
+  rtm->rtm_type = (unsigned char)(req->type ? req->type : RTN_UNICAST);
+  rtm_fill_table(nh, sizeof(buf), rtm, req->table);
+  if (dst_len > 0) addattr_l(nh, sizeof(buf), RTA_DST, dst, alen);
+  if (req->via) addattr_l(nh, sizeof(buf), RTA_GATEWAY, gw, alen);
+  if (ifindex) addattr_l(nh, sizeof(buf), RTA_OIF, &ifindex, sizeof(ifindex));
+  if (req->src) addattr_l(nh, sizeof(buf), RTA_PREFSRC, src, alen);
+  if (req->metric >= 0) {
+    uint32_t m = (uint32_t)req->metric;
+    addattr_l(nh, sizeof(buf), RTA_PRIORITY, &m, sizeof(m));
+  }
+  return rtnl_talk_ex(nh, 0);
+}
+
+static unsigned int route_table_of_msg(struct rtmsg *rtm, struct rtattr **tb) {
+  unsigned int table = rtm->rtm_table;
+  if (table == RT_TABLE_COMPAT && tb[RTA_TABLE] &&
+      RTA_PAYLOAD(tb[RTA_TABLE]) >= (int)sizeof(table)) {
+    memcpy(&table, RTA_DATA(tb[RTA_TABLE]), sizeof(table));
+  }
+  return table;
+}
+
+static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
+  struct rtmsg *rtm = NLMSG_DATA(h);
+  struct rtattr *tb[RTA_MAX + 1];
+  int len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*rtm)));
+  int alen;
+
+  memset(rec, 0, sizeof(*rec));
+  rec->metric = -1;
+  rec->pref = -1;
+  rec->uid = -1;
+  if (len < 0) return;
+  parse_rtattr(tb, RTA_MAX, RTM_RTA(rtm), len);
+
+  rec->family = rtm->rtm_family;
+  rec->type = rtm->rtm_type;
+  rec->proto = rtm->rtm_protocol;
+  rec->scope = rtm->rtm_scope;
+  rec->flags = rtm->rtm_flags;
+  rec->dst_len = rtm->rtm_dst_len;
+  rec->src_len = rtm->rtm_src_len;
+  rec->table = route_table_of_msg(rtm, tb);
+  alen = rec->family == AF_INET ? 4 : rec->family == AF_INET6 ? 16 : 0;
+
+  if (alen) {
+    if (tb[RTA_DST])
+      addr_to_text(rec->family, RTA_DATA(tb[RTA_DST]), rec->dst, sizeof(rec->dst));
+    if (tb[RTA_SRC])
+      addr_to_text(rec->family, RTA_DATA(tb[RTA_SRC]), rec->from, sizeof(rec->from));
+    if (tb[RTA_GATEWAY])
+      addr_to_text(rec->family, RTA_DATA(tb[RTA_GATEWAY]), rec->gateway, sizeof(rec->gateway));
+    if (tb[RTA_PREFSRC])
+      addr_to_text(rec->family, RTA_DATA(tb[RTA_PREFSRC]), rec->prefsrc, sizeof(rec->prefsrc));
+  }
+  if (tb[RTA_OIF] && RTA_PAYLOAD(tb[RTA_OIF]) >= (int)sizeof(rec->oif))
+    memcpy(&rec->oif, RTA_DATA(tb[RTA_OIF]), sizeof(rec->oif));
+  if (tb[RTA_PRIORITY] && RTA_PAYLOAD(tb[RTA_PRIORITY]) >= 4) {
+    uint32_t m;
+    memcpy(&m, RTA_DATA(tb[RTA_PRIORITY]), sizeof(m));
+    rec->metric = (int)m;
+  }
+  if (tb[RTA_PREF]) rec->pref = (int)*(unsigned char *)RTA_DATA(tb[RTA_PREF]);
+  if (tb[RTA_UID] && RTA_PAYLOAD(tb[RTA_UID]) >= 4) {
+    uint32_t u;
+    memcpy(&u, RTA_DATA(tb[RTA_UID]), sizeof(u));
+    rec->uid = (int)u;
+  }
+  if (tb[RTA_CACHEINFO]) rec->has_cache = 1;
+
+  if (tb[RTA_MULTIPATH]) {
+    struct rtnexthop *nhp = RTA_DATA(tb[RTA_MULTIPATH]);
+    int nlen = (int)RTA_PAYLOAD(tb[RTA_MULTIPATH]);
+
+    while (nlen >= (int)sizeof(*nhp) && rec->nh_n < RTNL_MAX_NH) {
+      struct rtattr *ntb[RTA_MAX + 1];
+      struct rtnl_nh_rec *out = &rec->nh[rec->nh_n];
+
+      if (nhp->rtnh_len > nlen) break;
+      parse_rtattr(ntb, RTA_MAX, RTNH_DATA(nhp), nhp->rtnh_len - (int)sizeof(*nhp));
+      if (alen && ntb[RTA_GATEWAY])
+        addr_to_text(rec->family, RTA_DATA(ntb[RTA_GATEWAY]), out->gateway,
+                     sizeof(out->gateway));
+      out->oif = nhp->rtnh_ifindex;
+      out->weight = (unsigned int)nhp->rtnh_hops + 1;
+      out->onlink = (nhp->rtnh_flags & RTNH_F_ONLINK) ? 1 : 0;
+      rec->nh_n++;
+      nlen -= NLMSG_ALIGN(nhp->rtnh_len);
+      nhp = RTNH_NEXT(nhp);
+    }
+  }
+}
+
+struct route_walk {
+  int (*cb)(const struct rtnl_route_rec *, void *);
+  void *ud;
+  int single;   // stop after the first route (route get)
+};
+
+static int route_walk_msg(struct nlmsghdr *h, void *ud) {
+  struct route_walk *w = ud;
+  struct rtnl_route_rec rec;
+  int r;
+
+  if (h->nlmsg_type != RTM_NEWROUTE) return 0;
+  route_rec_from_msg(h, &rec);
+  r = w->cb(&rec, w->ud);
+  if (w->single) return r != 0 ? r : 1;
+  return r;
+}
+
+int rtnl_route_dump(int family, unsigned int table,
+    int (*on_route)(const struct rtnl_route_rec *, void *), void *ud) {
+  struct {
+    struct nlmsghdr nh;
+    struct rtmsg rtm;
+    char extra[64];
+  } req;
+  struct route_walk w = { on_route, ud, 0 };
+  int fd, rc;
+
+  memset(&req, 0, sizeof(req));
+  req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(req.rtm));
+  req.nh.nlmsg_type = RTM_GETROUTE;
+  req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+  req.nh.nlmsg_seq = 1;
+  req.rtm.rtm_family = (unsigned char)family;
+  // the kernel reads the table filter only when the request carries attrs:
+  // set the 8-bit field and always append RTA_TABLE
+  req.rtm.rtm_table = table <= 255 ? (unsigned char)table : RT_TABLE_COMPAT;
+  addattr_l(&req.nh, (int)sizeof(req), RTA_TABLE, &table, sizeof(table));
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+  // the kernel applies the table filter only on strict-check sockets
+  {
+    int strict = 1;
+    if (setsockopt(fd, SOL_NETLINK, NETLINK_GET_STRICT_CHK, &strict, sizeof(strict)) != 0)
+      log_debug("rtnl: NETLINK_GET_STRICT_CHK unavailable, table filter not enforced");
+  }
+  if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else {
+    rc = rtnl_read(fd, route_walk_msg, &w);
+  }
+  close(fd);
+  return rc;
+}
+
+int rtnl_route_get(int family, const char *dst, const char *from,
+    int (*on_route)(const struct rtnl_route_rec *, void *), void *ud) {
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct rtmsg *rtm;
+  struct route_walk w = { on_route, ud, 1 };
+  unsigned char dbytes[16], fbytes[16];
+  int f, pl, alen, fd, rc;
+
+  if (parse_addr(dst, NULL, &f, dbytes, &pl) != 0) { errno = EINVAL; return -1; }
+  if (family != AF_UNSPEC && family != f) { errno = EAFNOSUPPORT; return -1; }
+  family = f;
+  alen = family == AF_INET ? 4 : 16;
+
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*rtm));
+  nh->nlmsg_type = RTM_GETROUTE;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  nh->nlmsg_seq = 1;
+  rtm = NLMSG_DATA(nh);
+  rtm->rtm_family = (unsigned char)family;
+  rtm->rtm_dst_len = (unsigned char)(alen * 8);
+  rtm->rtm_type = RTN_UNICAST;
+  addattr_l(nh, sizeof(buf), RTA_DST, dbytes, alen);
+  if (from) {
+    if (parse_addr(from, NULL, &f, fbytes, &pl) != 0 || f != family) {
+      errno = EINVAL;
+      return -1;
+    }
+    rtm->rtm_src_len = (unsigned char)(alen * 8);
+    addattr_l(nh, sizeof(buf), RTA_SRC, fbytes, alen);
+  }
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+  if (send(fd, buf, nh->nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else {
+    rc = rtnl_read(fd, route_walk_msg, &w);
+  }
+  close(fd);
+  return rc;
+}
+
+static void neigh_rec_from_msg(struct nlmsghdr *h, struct rtnl_neigh_rec *rec) {
+  struct ndmsg *ndm = NLMSG_DATA(h);
+  struct rtattr *tb[NDA_MAX + 1];
+  int len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)));
+  struct rtattr *rta = (struct rtattr *)(((char *)ndm) + NLMSG_ALIGN(sizeof(*ndm)));
+
+  memset(rec, 0, sizeof(*rec));
+  if (len < 0) return;
+  parse_rtattr(tb, NDA_MAX, rta, len);
+
+  rec->family = ndm->ndm_family;
+  rec->ifindex = ndm->ndm_ifindex;
+  rec->state = ndm->ndm_state;
+  rec->flags = ndm->ndm_flags;
+  if (tb[NDA_DST])
+    addr_to_text(rec->family, RTA_DATA(tb[NDA_DST]), rec->dst, sizeof(rec->dst));
+  if (tb[NDA_LLADDR])
+    lladdr_to_text(RTA_DATA(tb[NDA_LLADDR]), (int)RTA_PAYLOAD(tb[NDA_LLADDR]),
+                   rec->lladdr, sizeof(rec->lladdr));
+}
+
+struct neigh_walk {
+  int (*cb)(const struct rtnl_neigh_rec *, void *);
+  void *ud;
+  unsigned int ifindex;
+};
+
+static int neigh_walk_msg(struct nlmsghdr *h, void *ud) {
+  struct neigh_walk *w = ud;
+  struct rtnl_neigh_rec rec;
+
+  if (h->nlmsg_type != RTM_NEWNEIGH) return 0;
+  neigh_rec_from_msg(h, &rec);
+  if (w->ifindex && rec.ifindex != w->ifindex) return 0;
+  if (!rec.dst[0]) return 0;
+  return w->cb(&rec, w->ud);
+}
+
+int rtnl_neigh_dump(int family, const char *dev,
+    int (*on_neigh)(const struct rtnl_neigh_rec *, void *), void *ud) {
+  struct {
+    struct nlmsghdr nh;
+    struct rtgenmsg gen;
+  } req;
+  struct neigh_walk w = { on_neigh, ud, 0 };
+  int fd, rc;
+
+  if (dev) {
+    w.ifindex = if_nametoindex(dev);
+    if (!w.ifindex) return -1;
+  }
+  memset(&req, 0, sizeof(req));
+  req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(req.gen));
+  req.nh.nlmsg_type = RTM_GETNEIGH;
+  req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+  req.nh.nlmsg_seq = 1;
+  req.gen.rtgen_family = (unsigned char)family;
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+  if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else {
+    rc = rtnl_read(fd, neigh_walk_msg, &w);
+  }
+  close(fd);
+  return rc;
+}
+
+int rtnl_neigh_modify(int cmd, int flags, const char *dev, const char *dst,
+    const char *lladdr, int state) {
+  char buf[NL_BUFSZ];
+  struct nlmsghdr *nh = (struct nlmsghdr*)buf;
+  struct ndmsg *ndm;
+  unsigned char dbytes[16], lbytes[32];
+  int f, pl, llen = 0, alen;
+  unsigned ifindex;
+
+  if (parse_addr(dst, NULL, &f, dbytes, &pl) != 0) { errno = EINVAL; return -1; }
+  alen = f == AF_INET ? 4 : 16;
+  ifindex = if_nametoindex(dev);
+  if (!ifindex) return -1;
+  if (lladdr && lladdr_parse(lladdr, lbytes, sizeof(lbytes), &llen) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
+  nh->nlmsg_type = cmd;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;
+  ndm = NLMSG_DATA(nh);
+  ndm->ndm_family = (unsigned char)f;
+  ndm->ndm_ifindex = (int)ifindex;
+  ndm->ndm_state = (unsigned short)state;
+  addattr_l(nh, sizeof(buf), NDA_DST, dbytes, alen);
+  if (llen) addattr_l(nh, sizeof(buf), NDA_LLADDR, lbytes, llen);
+  return rtnl_talk_ex(nh, 0);
 }
