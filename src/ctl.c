@@ -22,6 +22,7 @@
 #define CTL_TIMEOUT_S 5
 #define CTL_LINE_MAX  (64 * 1024)
 #define CTL_BACKLOG   8
+#define CTL_JSON_MAX_DEPTH 32
 #define CAP_NET_ADMIN_BIT 12
 
 #ifndef SO_PEERPIDFD
@@ -314,6 +315,27 @@ static void handle_batch(int fd, JSON_Value *arr) {
   json_value_free(outer);
 }
 
+// pre-parse guard: parson recursion uncapped; count only brackets outside strings
+static int line_too_deep(const char *s) {
+  int depth = 0, in_str = 0, esc = 0;
+
+  for (; *s; s++) {
+    if (in_str) {
+      if (esc) esc = 0;
+      else if (*s == '\\') esc = 1;
+      else if (*s == '"') in_str = 0;
+      continue;
+    }
+    if (*s == '"') in_str = 1;
+    else if (*s == '[' || *s == '{') {
+      if (++depth > CTL_JSON_MAX_DEPTH) return 1;
+    } else if (*s == ']' || *s == '}') {
+      if (depth > 0) depth--;
+    }
+  }
+  return 0;
+}
+
 // newline-framed requests until EOF/timeout/error; parks in sched_fd_set_await; owns fd
 void ctl_serve(int fd) {
   char line[CTL_LINE_MAX];
@@ -358,6 +380,12 @@ void ctl_serve(int fd) {
       if (len == 0) continue;
       line[len] = '\0';
 
+      if (line_too_deep(line)) {
+        reply = make_response(NULL, NULL, -32700, "invalid request");
+        send_value(fd, reply);
+        json_value_free(reply);
+        continue;
+      }
       req = json_parse_string(line);
       if (!req) {
         reply = make_response(NULL, NULL, -32700, "parse error");

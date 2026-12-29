@@ -109,6 +109,60 @@ scenario() {
   fi
   assert_contains "${out}" '"code":-32601' "unknown method answers -32601"
 
+  # --- depth guard ---
+  # containers: envelope + params + N arrays
+  cat > "${T}/rawrpc.c" <<EOF
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  struct sockaddr_un a;
+  char buf[4096];
+  int fd, n;
+  if (argc != 3) return 2;
+  fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  memset(&a, 0, sizeof(a));
+  a.sun_family = AF_UNIX;
+  strncpy(a.sun_path, argv[1], sizeof(a.sun_path) - 1);
+  if (connect(fd, (struct sockaddr *)&a, sizeof(a)) != 0) return 1;
+  n = strlen(argv[2]);
+  argv[2][n++] = '\n';
+  if (write(fd, argv[2], n) != n) return 1;
+  shutdown(fd, SHUT_WR);
+  while ((n = read(fd, buf, sizeof(buf))) > 0) fwrite(buf, 1, n, stdout);
+  return 0;
+}
+EOF
+  cc -O1 -o "${T}/rawrpc" "${T}/rawrpc.c" || { echo "FAIL: rawrpc build" >&2; kill_daemon; exit 1; }
+  nest30=$(awk 'BEGIN{for(i=0;i<30;i++)o=o"[";for(i=0;i<30;i++)c=c"]";printf "%s1%s", o, c}')
+  if out=$("${T}/linkctl" reload "{\"x\":${nest30}}" 2>&1); then
+    echo "FAIL: 32-level line (at cap) must parse: ${out}" >&2
+    kill_daemon
+    exit 1
+  fi
+  assert_contains "${out}" '"code":-32602' "32-level line (at cap) parses and dispatches"
+  nest31=$(awk 'BEGIN{for(i=0;i<31;i++)o=o"[";for(i=0;i<31;i++)c=c"]";printf "%s1%s", o, c}')
+  out=$("${T}/rawrpc" "${sock}" "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"reload\",\"params\":{\"x\":${nest31}}}")
+  assert_contains "${out}" '"code":-32700' "33-level line (cap+1) rejected before parse"
+  nest40=$(awk 'BEGIN{for(i=0;i<40;i++)o=o"[";for(i=0;i<40;i++)c=c"]";printf "%s1%s", o, c}')
+  out=$("${T}/rawrpc" "${sock}" "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"reload\",\"params\":{\"x\":${nest40}}}")
+  assert_contains "${out}" '"code":-32700' "40-level line rejected before parse"
+  if ! "${T}/linkctl" reload > /dev/null 2>&1; then
+    echo "FAIL: daemon must survive rejected lines" >&2
+    kill_daemon
+    exit 1
+  fi
+  echo "PASS: daemon survives rejected lines (reload after depth rejects)"
+  if out=$("${T}/linkctl" reload '{"x":"}}}}{{[[\" [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}' 2>&1); then
+    echo "FAIL: string content must not trip the depth guard: ${out}" >&2
+    kill_daemon
+    exit 1
+  fi
+  assert_contains "${out}" '"code":-32602' "string content does not trip the depth guard"
+
   # --- reload: error shape on a broken interfaces file ---
   echo 'not-a-directive x' >> "${T}/interfaces"
   if "${T}/linkctl" reload >"${T}/reload.err" 2>&1; then
