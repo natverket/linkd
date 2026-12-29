@@ -45,8 +45,10 @@ bool iface_method_is(const struct linkd_iface *ifc, const char *method);
 
 void ifaces_register(void);
 
-struct cnf_directive * cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *user);
-struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *user);
+struct cnf_directive * cfg_parse_auto(FILE *fd, struct cnf_directive *dir,
+    void *udata_reg, void *udata_parse);
+struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
+    void *udata_reg, void *udata_parse);
 
 struct linkd_iface * ifaces_list(void);
 struct linkd_iface * ifaces_find(const char *name);

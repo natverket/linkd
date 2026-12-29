@@ -35,37 +35,37 @@ static void list_free(char ***list, size_t *n) {
 }
 
 // Replace rather than append: a later config_iface overrides, not merges.
+// Handed-in dir: registry-owned, never freed here.
 static struct cnf_directive *take_list(struct cnf_directive *dir, char ***list, size_t *n) {
   if (dir->argc < 1) {
     cfg_error("%s needs at least one path or glob", dir->name);
-    cnf_directive_free(dir);
     return NULL;
   }
   list_free(list, n);
   for (size_t i = 0; i < dir->argc; i++) {
     if (list_append(list, n, dir->argv[i]) != 0) {
       cfg_error("out of memory reading %s", dir->name);
-      cnf_directive_free(dir);
       return NULL;
     }
   }
-  cnf_directive_free(dir);
   return NULL;
 }
 
 // ---------------------------------------------------------------------------
 // directives
 
-static struct cnf_directive *h_config_iface(FILE *fd, struct cnf_directive *dir, void *user) {
-  (void)fd; (void)user;
+static struct cnf_directive *h_config_iface(FILE *fd, struct cnf_directive *dir,
+    void *udata_reg, void *udata_parse) {
+  (void)fd; (void)udata_reg; (void)udata_parse;
   return take_list(dir, &cfg.iface, &cfg.iface_n);
 }
 
 // Not split on whitespace here: cnfparse already tokenised, so `dhcp_client
 // udhcpc -f -i {{interface}}` arrives as four argv elements and no shell is
 // ever involved in reassembling them.
-static struct cnf_directive *h_dhcp_client(FILE *fd, struct cnf_directive *dir, void *user) {
-  (void)fd; (void)user;
+static struct cnf_directive *h_dhcp_client(FILE *fd, struct cnf_directive *dir,
+    void *udata_reg, void *udata_parse) {
+  (void)fd; (void)udata_reg; (void)udata_parse;
   return take_list(dir, &cfg.dhcp_client, &cfg.dhcp_client_n);
 }
 

@@ -58,15 +58,31 @@ cat > "${TMPDIR}/test_parse.c" <<'C'
 #include "util/config.h"
 #include "config/ifaces.h"
 
-/* argv[1] = interfaces file, argv[2] = its directory (for `source`) */
+/* argv[1] = interfaces file, argv[2] = its directory (for `source`)
+   argv[3] = mode: full (default) | sd | fail */
 int main(int argc, char **argv) {
-  if (argc < 3) { fprintf(stderr, "usage: test_parse <file> <dir>\n"); return 2; }
+  if (argc < 3) { fprintf(stderr, "usage: test_parse <file> <dir> [mode]\n"); return 2; }
+  const char *mode = argc > 3 ? argv[3] : "full";
   ifaces_register();
   FILE *f = fopen(argv[1], "r");
   if (!f) { fprintf(stderr, "cannot open %s\n", argv[1]); return 2; }
   int rc = cfg_parse(cfg_ns_get("interfaces"), argv[2], f, NULL);
   fclose(f);
+
+  /* fail mode: exit 0 iff parse failed, not crashed */
+  if (!strcmp(mode, "fail")) {
+    if (rc == 0) { fprintf(stderr, "expected parse failure\n"); return 1; }
+    return 0;
+  }
   if (rc != 0) { fprintf(stderr, "cfg_parse rc=%d\n", rc); return 1; }
+
+  /* sd mode: source-directory -> run-parts filter */
+  if (!strcmp(mode, "sd")) {
+    if (!ifaces_find("sd_in"))  { fprintf(stderr, "run-parts file not sourced\n"); return 1; }
+    if (ifaces_find("sd_out"))  { fprintf(stderr, "non-run-parts file sourced\n"); return 1; }
+    printf("source-directory filter ok\n");
+    return 0;
+  }
 
   struct linkd_iface *lo   = ifaces_find("lo");
   struct linkd_iface *br0  = ifaces_find("br0");
@@ -100,6 +116,7 @@ cc -I"${ROOT}/src" -I"${BUILD_DIR}/lib/.dep/include" -I"${BUILD_DIR}" \
   "${BUILD_DIR}/src/config/ifaces.o" \
   "${BUILD_DIR}/src/util/config.o" \
   "${BUILD_DIR}/lib/finwo/cnfparse/src/cnfparse.o" \
+  "${BUILD_DIR}/lib/finwo/cnfparse/src/cnfparse_registry.o" \
   "${BUILD_DIR}/lib/finwo/buf/src/buf.o" \
   "${BUILD_DIR}/lib/rxi/log/src/log.o" \
   -o "${TMPDIR}/test_parse" 2>&1 | head -20
@@ -111,5 +128,39 @@ if "${TMPDIR}/test_parse" "${CFGDIR}/interfaces" "${CFGDIR}"; then
 else
   echo "FAIL: config parsing" >&2; exit 1
 fi
+
+# source-directory: run-parts names sourced, dotted names skipped with a log
+mkdir -p "${CFGDIR}/sd"
+cat > "${CFGDIR}/sd/01-run" <<'EOF'
+iface sd_in
+    address 10.77.0.1/24
+EOF
+cat > "${CFGDIR}/sd/02.skip" <<'EOF'
+iface sd_out
+    address 10.78.0.1/24
+EOF
+cat > "${CFGDIR}/sd-interfaces" <<'EOF'
+source-directory sd
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/sd-interfaces" "${CFGDIR}" sd > "${TMPDIR}/sd.out" 2> "${TMPDIR}/sd.err"; then
+  echo "FAIL: source-directory run-parts filtering" >&2; exit 1
+fi
+assert_file_contains "${TMPDIR}/sd.err" "skipping \`02.skip\`" "source-directory skips non-run-parts name"
+
+# budgets: 5000-char arg vs cnf_max_arg_len=4096 -> E2BIG, clean failure
+awk 'BEGIN { printf "auto "; for (i = 0; i < 5000; i++) printf "a"; print "" }' > "${CFGDIR}/budget"
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/budget" "${CFGDIR}" fail 2> "${TMPDIR}/budget.err"; then
+  echo "FAIL: budget-busting config did not fail cleanly" >&2; exit 1
+fi
+assert_file_contains "${TMPDIR}/budget.err" "budget exceeded" "cnf_max_arg_len -> E2BIG"
+
+# unknown directive: unchanged message, clean failure
+cat > "${CFGDIR}/unknown" <<'EOF'
+bogus-directive foo
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/unknown" "${CFGDIR}" fail 2> "${TMPDIR}/unknown.err"; then
+  echo "FAIL: unknown directive did not fail cleanly" >&2; exit 1
+fi
+assert_file_contains "${TMPDIR}/unknown.err" "Unknown directive: bogus-directive" "unknown directive message"
 
 echo "==> test_parse done"
