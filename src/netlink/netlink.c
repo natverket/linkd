@@ -32,9 +32,9 @@
 
 // VRF masters: ifindex -> table+name (few expected)
 struct vrf_master {
-  int ifindex;
+  int      ifindex;
   uint32_t table;
-  char name[IF_NAMESIZE];
+  char     name[IF_NAMESIZE];
 };
 
 // member ifindex -> master ifindex (0 = none)
@@ -47,9 +47,9 @@ struct vrf_member {
 #define VRF_MAX_MEMBERS 256
 
 static struct vrf_master vrf_masters[VRF_MAX_MASTERS];
-static int vrf_master_count = 0;
+static int               vrf_master_count = 0;
 static struct vrf_member vrf_members[VRF_MAX_MEMBERS];
-static int vrf_member_count = 0;
+static int               vrf_member_count = 0;
 
 static uint32_t nl_seq = 0;
 
@@ -75,9 +75,9 @@ static void vrf_master_set(int ifindex, uint32_t table, const char *name) {
       log_warn("netlink: vrf master table full, ignoring %s", name ? name : "?");
       return;
     }
-    m = &vrf_masters[vrf_master_count++];
+    m          = &vrf_masters[vrf_master_count++];
     m->ifindex = ifindex;
-    m->table = table;
+    m->table   = table;
   }
   if (name) {
     strncpy(m->name, name, sizeof(m->name) - 1);
@@ -105,7 +105,7 @@ static void vrf_member_set(int ifindex, int master) {
   }
   if (vrf_member_count >= VRF_MAX_MEMBERS) return;
   vrf_members[vrf_member_count].ifindex = ifindex;
-  vrf_members[vrf_member_count].master = master;
+  vrf_members[vrf_member_count].master  = master;
   vrf_member_count++;
 }
 
@@ -166,14 +166,14 @@ struct link_seen {
 
 #define LINK_SEEN_MAX 256
 static struct link_seen links_seen[LINK_SEEN_MAX];
-static int links_seen_n = 0;
+static int              links_seen_n = 0;
 
 // returns previous state, -1 unseen
 static int link_seen_update(const char *name, int up) {
   int i;
   for (i = 0; i < links_seen_n; i++) {
     if (!strcmp(links_seen[i].name, name)) {
-      int prev = links_seen[i].up;
+      int prev         = links_seen[i].up;
       links_seen[i].up = up;
       return prev;
     }
@@ -217,13 +217,13 @@ int nl_apply_configured(void) {
 
 static int handle_link(struct nlmsghdr *nh) {
   struct ifinfomsg *ifi = NLMSG_DATA(nh);
-  struct rtattr *tb[IFLA_MAX + 1];
-  char ifname[IF_NAMESIZE] = "";
-  uint32_t mtu = 0;
-  int master = 0;
-  int is_vrf = 0;
-  uint32_t vrf_table = 0;
-  int len;
+  struct rtattr    *tb[IFLA_MAX + 1];
+  char              ifname[IF_NAMESIZE] = "";
+  uint32_t          mtu                 = 0;
+  int               master              = 0;
+  int               is_vrf              = 0;
+  uint32_t          vrf_table           = 0;
+  int               len;
 
   len = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi)));
   if (len < 0) return 0;
@@ -237,15 +237,15 @@ static int handle_link(struct nlmsghdr *nh) {
   // kind "vrf": table id nested IFLA_INFO_DATA/IFLA_VRF_TABLE
   if (tb[IFLA_LINKINFO]) {
     struct rtattr *li[IFLA_INFO_MAX + 1];
-    struct rtattr *rta = RTA_DATA(tb[IFLA_LINKINFO]);
-    int lilen = (int)RTA_PAYLOAD(tb[IFLA_LINKINFO]);
+    struct rtattr *rta   = RTA_DATA(tb[IFLA_LINKINFO]);
+    int            lilen = (int)RTA_PAYLOAD(tb[IFLA_LINKINFO]);
     parse_rtattr(li, IFLA_INFO_MAX, rta, lilen);
     if (li[IFLA_INFO_KIND] && !strcmp(RTA_DATA(li[IFLA_INFO_KIND]), "vrf")) {
       is_vrf = 1;
       if (li[IFLA_INFO_DATA]) {
         struct rtattr *vd[IFLA_VRF_MAX + 1];
         struct rtattr *vrta = RTA_DATA(li[IFLA_INFO_DATA]);
-        int vlen = (int)RTA_PAYLOAD(li[IFLA_INFO_DATA]);
+        int            vlen = (int)RTA_PAYLOAD(li[IFLA_INFO_DATA]);
         parse_rtattr(vd, IFLA_VRF_MAX, vrta, vlen);
         if (vd[IFLA_VRF_TABLE]) {
           memcpy(&vrf_table, RTA_DATA(vd[IFLA_VRF_TABLE]), sizeof(vrf_table));
@@ -287,8 +287,10 @@ static int handle_link(struct nlmsghdr *nh) {
 
   // dump replies: state only; procedures run on events
   if (nh->nlmsg_flags & NLM_F_MULTI) return 0;
-  if (up && prev != 1) iface_configure(ifname);
-  else if (!up && prev == 1) iface_teardown(ifname);
+  if (up && prev != 1)
+    iface_configure(ifname);
+  else if (!up && prev == 1)
+    iface_teardown(ifname);
   else if (!up && prev == -1) {
     struct linkd_iface *cfg = ifaces_find(ifname);
     if (cfg && cfg->auto_flag) {
@@ -302,11 +304,11 @@ static int handle_link(struct nlmsghdr *nh) {
 // IFA_LOCAL on p-t-p v4, else IFA_ADDRESS
 static int handle_addr(struct nlmsghdr *nh) {
   struct ifaddrmsg *ifa = NLMSG_DATA(nh);
-  struct rtattr *tb[IFA_MAX + 1];
-  char ifname[IF_NAMESIZE] = "";
-  uint32_t table;
-  int len;
-  int del;
+  struct rtattr    *tb[IFA_MAX + 1];
+  char              ifname[IF_NAMESIZE] = "";
+  uint32_t          table;
+  int               len;
+  int               del;
 
   len = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof(*ifa)));
   if (len < 0) return 0;
@@ -328,12 +330,12 @@ static int handle_addr(struct nlmsghdr *nh) {
 }
 
 static int handle_neigh(struct nlmsghdr *nh) {
-  struct ndmsg *ndm = NLMSG_DATA(nh);
+  struct ndmsg  *ndm = NLMSG_DATA(nh);
   struct rtattr *tb[NDA_MAX + 1];
-  char ifname[IF_NAMESIZE] = "";
-  uint32_t table;
-  int len;
-  int del;
+  char           ifname[IF_NAMESIZE] = "";
+  uint32_t       table;
+  int            len;
+  int            del;
 
   len = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)));
   if (len < 0) return 0;
@@ -356,11 +358,11 @@ static int handle_neigh(struct nlmsghdr *nh) {
 }
 
 static int handle_route(struct nlmsghdr *nh) {
-  struct rtmsg *rtm = NLMSG_DATA(nh);
+  struct rtmsg  *rtm = NLMSG_DATA(nh);
   struct rtattr *tb[RTA_MAX + 1];
-  uint32_t table;
-  int len;
-  int del;
+  uint32_t       table;
+  int            len;
+  int            del;
 
   len = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof(*rtm)));
   if (len < 0) return 0;
@@ -397,9 +399,9 @@ static int handle_nlmsg(struct nlmsghdr *nh) {
 
 int nl_open(void) {
   struct sockaddr_nl addr;
-  int fd;
-  int sndbuf = 256 * 1024;
-  int rcvbuf = 2 * 1024 * 1024;
+  int                fd;
+  int                sndbuf = 256 * 1024;
+  int                rcvbuf = 2 * 1024 * 1024;
 
   fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
   if (fd < 0) {
@@ -415,9 +417,8 @@ int nl_open(void) {
   memset(&addr, 0, sizeof(addr));
   addr.nl_family = AF_NETLINK;
   // RTMGRP_* bitmasks, RTNLGRP_* numbers
-  addr.nl_groups = RTMGRP_LINK | RTMGRP_NEIGH
-    | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR
-    | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE;
+  addr.nl_groups =
+    RTMGRP_LINK | RTMGRP_NEIGH | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE;
   if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
     log_error("netlink: bind failed: %s", strerror(errno));
     close(fd);
@@ -433,15 +434,15 @@ int nl_dump(int fd, uint16_t type, int family) {
     struct rtgenmsg gen;
   } req;
   char buf[NL_BUFSZ];
-  int done = 0;
-  int rc = 0;
+  int  done = 0;
+  int  rc   = 0;
 
   memset(&req, 0, sizeof(req));
-  req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(req.gen));
-  req.nh.nlmsg_type = type;
-  req.nh.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST;
-  req.nh.nlmsg_seq = ++nl_seq;
-  req.nh.nlmsg_pid = 0;
+  req.nh.nlmsg_len     = NLMSG_LENGTH(sizeof(req.gen));
+  req.nh.nlmsg_type    = type;
+  req.nh.nlmsg_flags   = NLM_F_DUMP | NLM_F_REQUEST;
+  req.nh.nlmsg_seq     = ++nl_seq;
+  req.nh.nlmsg_pid     = 0;
   req.gen.rtgen_family = (uint8_t)family;
 
   if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
@@ -450,10 +451,10 @@ int nl_dump(int fd, uint16_t type, int family) {
   }
 
   while (!done) {
-    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    struct pollfd    pfd = {.fd = fd, .events = POLLIN};
     struct nlmsghdr *h;
-    int len;
-    int pr = poll(&pfd, 1, 5000);
+    int              len;
+    int              pr = poll(&pfd, 1, 5000);
     if (pr <= 0) {
       log_error("netlink: dump recv %u timed out", type);
       return -1;
@@ -475,7 +476,7 @@ int nl_dump(int fd, uint16_t type, int family) {
         struct nlmsgerr *e = NLMSG_DATA(h);
         if (e->error) {
           log_error("netlink: dump %u error: %s", type, strerror(-e->error));
-          rc = -1;
+          rc   = -1;
           done = 1;
           break;
         }
@@ -515,20 +516,20 @@ int nl_resync(int fd) {
 // 1=resynced inside, 0=drained, -1=fatal
 int nl_events_drain(int fd) {
   static char buf[NL_BUFSZ];
-  int resynced = 0;
+  int         resynced = 0;
 
   for (;;) {
-    struct nlmsghdr *h;
-    struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
-    struct msghdr msg;
+    struct nlmsghdr   *h;
+    struct iovec       iov = {.iov_base = buf, .iov_len = sizeof(buf)};
+    struct msghdr      msg;
     struct sockaddr_nl nladdr;
-    ssize_t len;
+    ssize_t            len;
 
     memset(&msg, 0, sizeof(msg));
-    msg.msg_name = &nladdr;
+    msg.msg_name    = &nladdr;
     msg.msg_namelen = sizeof(nladdr);
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
+    msg.msg_iov     = &iov;
+    msg.msg_iovlen  = 1;
 
     len = recvmsg(fd, &msg, 0);
     if (len < 0) {

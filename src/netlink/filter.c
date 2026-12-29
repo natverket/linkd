@@ -5,13 +5,13 @@
 
 #include "filter.h"
 
-#define FILTER_MAX_TRACKED 64
+#define FILTER_MAX_TRACKED  64
 #define FILTER_MAX_EXCLUDED 16
 
 static uint32_t tracked[FILTER_MAX_TRACKED];
-static int tracked_count = 0;
+static int      tracked_count = 0;
 static uint32_t excluded[FILTER_MAX_EXCLUDED];
-static int excluded_count = 0;
+static int      excluded_count = 0;
 
 static int find_u32(const uint32_t *arr, int n, uint32_t v) {
   int i;
@@ -22,8 +22,8 @@ static int find_u32(const uint32_t *arr, int n, uint32_t v) {
 }
 
 void nl_filter_reset(void) {
-  tracked_count = 0;
-  excluded_count = 0;
+  tracked_count            = 0;
+  excluded_count           = 0;
   tracked[tracked_count++] = RT_TABLE_MAIN;
 }
 

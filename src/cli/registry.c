@@ -5,12 +5,12 @@
 
 static const char *cli_names[CLI_MAX];
 static cli_main_fn cli_fns[CLI_MAX];
-static int cli_count = 0;
+static int         cli_count = 0;
 
 void cli_register(const char *name, cli_main_fn fn) {
   if (cli_count >= CLI_MAX) return;
   cli_names[cli_count] = name;
-  cli_fns[cli_count] = fn;
+  cli_fns[cli_count]   = fn;
   cli_count++;
 }
 

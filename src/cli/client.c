@@ -14,14 +14,14 @@
 #include "cli/client.h"
 #include "ctl.h"
 
-#define CLIENT_ID 1
+#define CLIENT_ID        1
 #define CLIENT_TIMEOUT_S 10
-#define CLIENT_READ_MAX (64 * 1024)
+#define CLIENT_READ_MAX  (64 * 1024)
 
 static int connect_daemon(void) {
   struct sockaddr_un addr;
-  struct timeval tv = { .tv_sec = CLIENT_TIMEOUT_S, .tv_usec = 0 };
-  int fd;
+  struct timeval     tv = {.tv_sec = CLIENT_TIMEOUT_S, .tv_usec = 0};
+  int                fd;
 
   fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) {
@@ -34,8 +34,7 @@ static int connect_daemon(void) {
   strncpy(addr.sun_path, CTL_SOCKET_PATH, sizeof(addr.sun_path) - 1);
 
   if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    fprintf(stderr, "connect %s failed: %s\nIs linkd running?\n",
-            CTL_SOCKET_PATH, strerror(errno));
+    fprintf(stderr, "connect %s failed: %s\nIs linkd running?\n", CTL_SOCKET_PATH, strerror(errno));
     close(fd);
     return -1;
   }
@@ -46,10 +45,10 @@ static int connect_daemon(void) {
 
 // {"jsonrpc":"2.0","id":1,"method":m,"params":p}; params parsed from raw JSON.
 static char *build_request(const char *method, const char *params_json) {
-  JSON_Value *v = json_value_init_object();
-  JSON_Object *o = json_value_get_object(v);
-  char *line = NULL;
-  char *serialized;
+  JSON_Value  *v    = json_value_init_object();
+  JSON_Object *o    = json_value_get_object(v);
+  char        *line = NULL;
+  char        *serialized;
 
   json_object_set_string(o, "jsonrpc", "2.0");
   json_object_set_number(o, "id", CLIENT_ID);
@@ -95,15 +94,15 @@ static int write_all(int fd, const char *buf) {
 // Read lines until EOF; return the first whose id matches CLIENT_ID.
 // Sets *is_error. Caller frees.
 static char *read_matching(int fd, int *is_error) {
-  char line[CLIENT_READ_MAX];
-  FILE *in = fdopen(fd, "r");
+  char  line[CLIENT_READ_MAX];
+  FILE *in    = fdopen(fd, "r");
   char *found = NULL;
 
   *is_error = 0;
   if (!in) return NULL;
 
   while (fgets(line, sizeof(line), in)) {
-    JSON_Value *v = json_parse_string(line);
+    JSON_Value  *v = json_parse_string(line);
     JSON_Object *o = v ? json_value_get_object(v) : NULL;
     if (!o) {
       json_value_free(v);
@@ -114,7 +113,7 @@ static char *read_matching(int fd, int *is_error) {
       continue;
     }
     *is_error = json_object_has_value(o, "error") == 1;
-    found = strdup(line);
+    found     = strdup(line);
     json_value_free(v);
     break;
   }
@@ -124,7 +123,7 @@ static char *read_matching(int fd, int *is_error) {
 
 int linkd_call(const char *method, const char *params_json) {
   char *request, *response;
-  int is_error = 0, fd;
+  int   is_error = 0, fd;
 
   request = build_request(method, params_json);
   if (!request) return 1;

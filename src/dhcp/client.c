@@ -67,7 +67,10 @@ static char *find_in_path(const char *bin) {
   for (char *dir = strtok(dup, ":"); dir; dir = strtok(NULL, ":")) {
     char cand[512];
     if ((size_t)snprintf(cand, sizeof(cand), "%s/%s", dir, bin) >= sizeof(cand)) continue;
-    if (access(cand, X_OK) == 0) { found = strdup(cand); break; }
+    if (access(cand, X_OK) == 0) {
+      found = strdup(cand);
+      break;
+    }
   }
   free(dup);
   return found;
@@ -130,8 +133,8 @@ static void proc_drop(struct dhcp_proc *victim) {
 int dhcp_start(const char *ifname) {
   if (proc_find(ifname)) return 0;
 
-  const struct linkd_daemon_cfg *cfg = daemon_cfg();
-  size_t argc = cfg->dhcp_client_n;
+  const struct linkd_daemon_cfg *cfg  = daemon_cfg();
+  size_t                         argc = cfg->dhcp_client_n;
   if (!argc) {
     log_error("dhcp: %s: no dhcp_client configured", ifname);
     return -1;
@@ -222,10 +225,14 @@ void dhcp_reap(void) {
   struct dhcp_proc *p = procs;
   while (p) {
     struct dhcp_proc *next = p->next;
-    int status;
+    int               status;
     if (waitpid(p->pid, &status, WNOHANG) == p->pid) {
-      log_error("dhcp: %s: client pid %d exited (status %d), lease will not be renewed",
-                p->ifname, (int)p->pid, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+      log_error(
+        "dhcp: %s: client pid %d exited (status %d), lease will not be renewed",
+        p->ifname,
+        (int)p->pid,
+        WIFEXITED(status) ? WEXITSTATUS(status) : -1
+      );
       proc_drop(p);
     }
     p = next;

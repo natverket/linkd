@@ -24,17 +24,20 @@ static int opt_oneline;
 static int opt_family = AF_UNSPEC;
 
 static void ip_usage(FILE *f) {
-  fprintf(f, "usage: ip [-4|-6] [-f inet|inet6|link] [-o] OBJECT COMMAND [ARGS]\n"
-             "    ip link show [dev IF]\n"
-             "    ip link set [dev] IF { up | down | mtu N | address AA | name NEW }\n"
-             "    ip addr { add | del } IFADDR dev IF [label L] [scope S]\n"
-             "    ip addr show [dev IF]\n"
-             "    ip addr flush dev IF\n"
-             "    ip route { add | del | replace | change } DEST [via GW] [dev IF] [src A] [metric N] [table T]\n"
-             "    ip route show [table T]\n"
-             "    ip route get DEST [from SRC]\n"
-             "    ip neigh { add | del | replace } ADDR [lladdr LL] dev IF [state S]\n"
-             "    ip neigh show [dev IF]\n");
+  fprintf(
+    f,
+    "usage: ip [-4|-6] [-f inet|inet6|link] [-o] OBJECT COMMAND [ARGS]\n"
+    "    ip link show [dev IF]\n"
+    "    ip link set [dev] IF { up | down | mtu N | address AA | name NEW }\n"
+    "    ip addr { add | del } IFADDR dev IF [label L] [scope S]\n"
+    "    ip addr show [dev IF]\n"
+    "    ip addr flush dev IF\n"
+    "    ip route { add | del | replace | change } DEST [via GW] [dev IF] [src A] [metric N] [table T]\n"
+    "    ip route show [table T]\n"
+    "    ip route get DEST [from SRC]\n"
+    "    ip neigh { add | del | replace } ADDR [lladdr LL] dev IF [state S]\n"
+    "    ip neigh show [dev IF]\n"
+  );
 }
 
 static int usage_err(const char *what) {
@@ -52,7 +55,7 @@ static int fail_op(const char *ctx) {
 
 static void *push_rec(void **arr, int *n, int *cap, size_t sz) {
   if (*n >= *cap) {
-    int c = *cap ? *cap * 2 : 64;
+    int   c     = *cap ? *cap * 2 : 64;
     void *grown = realloc(*arr, sz * (size_t)c);
     if (!grown) return NULL;
     *arr = grown;
@@ -62,11 +65,17 @@ static void *push_rec(void **arr, int *n, int *cap, size_t sz) {
   return (char *)*arr + sz * (size_t)(*n - 1);
 }
 
-struct link_list  { struct rtnl_link_info *arr; int n, cap; };
-struct addr_list  { struct rtnl_addr_rec  *arr; int n, cap; };
+struct link_list {
+  struct rtnl_link_info *arr;
+  int                    n, cap;
+};
+struct addr_list {
+  struct rtnl_addr_rec *arr;
+  int                   n, cap;
+};
 
 static int cb_link(const struct rtnl_link_info *i, void *ud) {
-  struct link_list *l = ud;
+  struct link_list      *l = ud;
   struct rtnl_link_info *d = push_rec((void **)&l->arr, &l->n, &l->cap, sizeof(*d));
   if (!d) return -1;
   *d = *i;
@@ -74,7 +83,7 @@ static int cb_link(const struct rtnl_link_info *i, void *ud) {
 }
 
 static int cb_addr(const struct rtnl_addr_rec *r, void *ud) {
-  struct addr_list *l = ud;
+  struct addr_list     *l = ud;
   struct rtnl_addr_rec *d = push_rec((void **)&l->arr, &l->n, &l->cap, sizeof(*d));
   if (!d) return -1;
   *d = *r;
@@ -90,10 +99,10 @@ static const struct rtnl_link_info *link_find(const struct link_list *l, unsigne
 
 // AF_INET/AF_INET6 for a numeric literal (CIDR form allowed), 0 otherwise
 static int lit_family(const char *s) {
-  char tmp[64];
-  const char *slash = strchr(s, '/');
-  size_t n = slash ? (size_t)(slash - s) : strlen(s);
-  struct in_addr a4;
+  char            tmp[64];
+  const char     *slash = strchr(s, '/');
+  size_t          n     = slash ? (size_t)(slash - s) : strlen(s);
+  struct in_addr  a4;
   struct in6_addr a6;
 
   if (n == 0 || n >= sizeof(tmp)) return 0;
@@ -105,36 +114,50 @@ static int lit_family(const char *s) {
 }
 
 static void name_or_num(char *buf, size_t len, const char *name, int num) {
-  if (name) snprintf(buf, len, "%s", name);
-  else snprintf(buf, len, "%d", num);
+  if (name)
+    snprintf(buf, len, "%s", name);
+  else
+    snprintf(buf, len, "%d", num);
 }
 
 // --- name tables (numeric fallback: never resolve names) ---
 
 static const char *scope_name(int s) {
   switch (s) {
-  case 0:   return "global";
-  case 200: return "site";
-  case 253: return "link";
-  case 254: return "host";
-  case 255: return "nowher";
-  default:  return NULL;
+  case 0:
+    return "global";
+  case 200:
+    return "site";
+  case 253:
+    return "link";
+  case 254:
+    return "host";
+  case 255:
+    return "nowher";
+  default:
+    return NULL;
   }
 }
 
 static int scope_val(const char *arg, int *out) {
-  static const struct { const char *name; int val; } tab[] = {
-    { "global",    0   },
-    { "universe",  0   },
-    { "site",      200 },
-    { "link",      253 },
-    { "host",      254 },
-    { "nowher",    255 },
+  static const struct {
+    const char *name;
+    int         val;
+  } tab[] = {
+    {"global", 0},
+    {"universe", 0},
+    {"site", 200},
+    {"link", 253},
+    {"host", 254},
+    {"nowher", 255},
   };
-  char *end;
+  char         *end;
   unsigned long v;
-  for (size_t i = 0; i < sizeof(tab)/sizeof(tab[0]); i++) {
-    if (!strcmp(arg, tab[i].name)) { *out = tab[i].val; return 0; }
+  for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+    if (!strcmp(arg, tab[i].name)) {
+      *out = tab[i].val;
+      return 0;
+    }
   }
   v = strtoul(arg, &end, 0);
   if (end == arg || *end || v > 255) return -1;
@@ -144,49 +167,82 @@ static int scope_val(const char *arg, int *out) {
 
 static const char *route_proto_name(int p) {
   switch (p) {
-  case RTPROT_REDIRECT: return "redirect";
-  case RTPROT_KERNEL:   return "kernel";
-  case RTPROT_BOOT:     return "boot";
-  case RTPROT_STATIC:   return "static";
-  case RTPROT_GATED:    return "gated";
-  case RTPROT_RA:       return "ra";
-  case RTPROT_MRT:      return "mrt";
-  case RTPROT_ZEBRA:    return "zebra";
-  case RTPROT_BIRD:     return "bird";
-  case RTPROT_DNROUTED: return "dn_routed";
-  case RTPROT_XORP:     return "xorp";
-  case RTPROT_NTK:      return "ntk";
-  case RTPROT_DHCP:     return "dhcp";
-  default:              return NULL;
+  case RTPROT_REDIRECT:
+    return "redirect";
+  case RTPROT_KERNEL:
+    return "kernel";
+  case RTPROT_BOOT:
+    return "boot";
+  case RTPROT_STATIC:
+    return "static";
+  case RTPROT_GATED:
+    return "gated";
+  case RTPROT_RA:
+    return "ra";
+  case RTPROT_MRT:
+    return "mrt";
+  case RTPROT_ZEBRA:
+    return "zebra";
+  case RTPROT_BIRD:
+    return "bird";
+  case RTPROT_DNROUTED:
+    return "dn_routed";
+  case RTPROT_XORP:
+    return "xorp";
+  case RTPROT_NTK:
+    return "ntk";
+  case RTPROT_DHCP:
+    return "dhcp";
+  default:
+    return NULL;
   }
 }
 
 static const char *route_scope_name(int s) {
   switch (s) {
-  case RT_SCOPE_UNIVERSE: return "universe";
-  case RT_SCOPE_SITE:     return "site";
-  case RT_SCOPE_LINK:     return "link";
-  case RT_SCOPE_HOST:     return "host";
-  case RT_SCOPE_NOWHERE:  return "nowhere";
-  default:                return NULL;
+  case RT_SCOPE_UNIVERSE:
+    return "universe";
+  case RT_SCOPE_SITE:
+    return "site";
+  case RT_SCOPE_LINK:
+    return "link";
+  case RT_SCOPE_HOST:
+    return "host";
+  case RT_SCOPE_NOWHERE:
+    return "nowhere";
+  default:
+    return NULL;
   }
 }
 
 static const char *rtn_type_name(int t) {
   switch (t) {
-  case RTN_UNSPEC:      return "none";
-  case RTN_UNICAST:     return "unicast";
-  case RTN_LOCAL:       return "local";
-  case RTN_BROADCAST:   return "broadcast";
-  case RTN_ANYCAST:     return "anycast";
-  case RTN_MULTICAST:   return "multicast";
-  case RTN_BLACKHOLE:   return "blackhole";
-  case RTN_UNREACHABLE: return "unreachable";
-  case RTN_PROHIBIT:    return "prohibit";
-  case RTN_THROW:       return "throw";
-  case RTN_NAT:         return "nat";
-  case RTN_XRESOLVE:    return "xresolve";
-  default:              return NULL;
+  case RTN_UNSPEC:
+    return "none";
+  case RTN_UNICAST:
+    return "unicast";
+  case RTN_LOCAL:
+    return "local";
+  case RTN_BROADCAST:
+    return "broadcast";
+  case RTN_ANYCAST:
+    return "anycast";
+  case RTN_MULTICAST:
+    return "multicast";
+  case RTN_BLACKHOLE:
+    return "blackhole";
+  case RTN_UNREACHABLE:
+    return "unreachable";
+  case RTN_PROHIBIT:
+    return "prohibit";
+  case RTN_THROW:
+    return "throw";
+  case RTN_NAT:
+    return "nat";
+  case RTN_XRESOLVE:
+    return "xresolve";
+  default:
+    return NULL;
   }
 }
 
@@ -202,41 +258,58 @@ static int rtn_type_val(const char *arg, int *out) {
 
 static const char *addr_proto_name(int p) {
   switch (p) {
-  case IFAPROT_UNSPEC:     return "unspec";
-  case IFAPROT_KERNEL_LO:  return "kernel_lo";
-  case IFAPROT_KERNEL_RA:  return "kernel_ra";
-  case IFAPROT_KERNEL_LL:  return "kernel_ll";
-  default:                 return NULL;
+  case IFAPROT_UNSPEC:
+    return "unspec";
+  case IFAPROT_KERNEL_LO:
+    return "kernel_lo";
+  case IFAPROT_KERNEL_RA:
+    return "kernel_ra";
+  case IFAPROT_KERNEL_LL:
+    return "kernel_ll";
+  default:
+    return NULL;
   }
 }
 
 static const char *nud_name(int bit) {
   switch (bit) {
-  case NUD_INCOMPLETE: return "INCOMPLETE";
-  case NUD_REACHABLE:  return "REACHABLE";
-  case NUD_STALE:      return "STALE";
-  case NUD_DELAY:      return "DELAY";
-  case NUD_PROBE:      return "PROBE";
-  case NUD_FAILED:     return "FAILED";
-  case NUD_NOARP:      return "NOARP";
-  case NUD_PERMANENT:  return "PERMANENT";
-  default:             return NULL;
+  case NUD_INCOMPLETE:
+    return "INCOMPLETE";
+  case NUD_REACHABLE:
+    return "REACHABLE";
+  case NUD_STALE:
+    return "STALE";
+  case NUD_DELAY:
+    return "DELAY";
+  case NUD_PROBE:
+    return "PROBE";
+  case NUD_FAILED:
+    return "FAILED";
+  case NUD_NOARP:
+    return "NOARP";
+  case NUD_PERMANENT:
+    return "PERMANENT";
+  default:
+    return NULL;
   }
 }
 
 static int nud_val(const char *arg, int *out) {
-  static const struct { const char *name; int val; } tab[] = {
-    { "none",       0            },
-    { "incomplete", NUD_INCOMPLETE },
-    { "reachable",  NUD_REACHABLE  },
-    { "stale",      NUD_STALE      },
-    { "delay",      NUD_DELAY      },
-    { "probe",      NUD_PROBE      },
-    { "failed",     NUD_FAILED     },
-    { "noarp",      NUD_NOARP      },
-    { "permanent",  NUD_PERMANENT  },
+  static const struct {
+    const char *name;
+    int         val;
+  } tab[] = {
+    {"none", 0},
+    {"incomplete", NUD_INCOMPLETE},
+    {"reachable", NUD_REACHABLE},
+    {"stale", NUD_STALE},
+    {"delay", NUD_DELAY},
+    {"probe", NUD_PROBE},
+    {"failed", NUD_FAILED},
+    {"noarp", NUD_NOARP},
+    {"permanent", NUD_PERMANENT},
   };
-  for (size_t i = 0; i < sizeof(tab)/sizeof(tab[0]); i++) {
+  for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
     if (!strcasecmp(arg, tab[i].name)) {
       *out = tab[i].val;
       return 0;
@@ -248,33 +321,35 @@ static int nud_val(const char *arg, int *out) {
 // --- link printing ---
 
 static void print_if_flags(FILE *f, unsigned int flags, int mdown) {
-  static const struct { unsigned int bit; const char *name; } tab[] = {
-    { IFF_LOOPBACK,    "LOOPBACK"    },
-    { IFF_BROADCAST,   "BROADCAST"   },
-    { IFF_POINTOPOINT, "POINTOPOINT" },
-    { IFF_MULTICAST,   "MULTICAST"   },
-    { IFF_NOARP,       "NOARP"       },
-    { IFF_ALLMULTI,    "ALLMULTI"    },
-    { IFF_PROMISC,     "PROMISC"     },
-    { IFF_MASTER,      "MASTER"      },
-    { IFF_SLAVE,       "SLAVE"       },
-    { IFF_DEBUG,       "DEBUG"       },
-    { IFF_DYNAMIC,     "DYNAMIC"     },
-    { IFF_AUTOMEDIA,   "AUTOMEDIA"   },
-    { IFF_PORTSEL,     "PORTSEL"     },
-    { IFF_NOTRAILERS,  "NOTRAILERS"  },
-    { IFF_UP,          "UP"          },
-    { IFF_LOWER_UP,    "LOWER_UP"    },
-    { IFF_DORMANT,     "DORMANT"     },
-    { IFF_ECHO,        "ECHO"        },
+  static const struct {
+    unsigned int bit;
+    const char  *name;
+  } tab[] = {
+    {IFF_LOOPBACK, "LOOPBACK"},
+    {IFF_BROADCAST, "BROADCAST"},
+    {IFF_POINTOPOINT, "POINTOPOINT"},
+    {IFF_MULTICAST, "MULTICAST"},
+    {IFF_NOARP, "NOARP"},
+    {IFF_ALLMULTI, "ALLMULTI"},
+    {IFF_PROMISC, "PROMISC"},
+    {IFF_MASTER, "MASTER"},
+    {IFF_SLAVE, "SLAVE"},
+    {IFF_DEBUG, "DEBUG"},
+    {IFF_DYNAMIC, "DYNAMIC"},
+    {IFF_AUTOMEDIA, "AUTOMEDIA"},
+    {IFF_PORTSEL, "PORTSEL"},
+    {IFF_NOTRAILERS, "NOTRAILERS"},
+    {IFF_UP, "UP"},
+    {IFF_LOWER_UP, "LOWER_UP"},
+    {IFF_DORMANT, "DORMANT"},
+    {IFF_ECHO, "ECHO"},
   };
-  int n = 0;
+  int  n = 0;
   char names[20][16];
 
-  if (flags & IFF_UP && !(flags & IFF_RUNNING))
-    snprintf(names[n++], sizeof(names[0]), "NO-CARRIER");
+  if (flags & IFF_UP && !(flags & IFF_RUNNING)) snprintf(names[n++], sizeof(names[0]), "NO-CARRIER");
   flags &= ~IFF_RUNNING;
-  for (size_t i = 0; i < sizeof(tab)/sizeof(tab[0]) && n < 20; i++) {
+  for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]) && n < 20; i++) {
     if (flags & tab[i].bit) {
       snprintf(names[n++], sizeof(names[0]), "%s", tab[i].name);
       flags &= ~tab[i].bit;
@@ -290,30 +365,39 @@ static void print_if_flags(FILE *f, unsigned int flags, int mdown) {
 
 static const char *oper_state_name(int state) {
   static const char *const tab[] = {
-    "UNKNOWN", "NOTPRESENT", "DOWN", "LOWERLAYERDOWN",
-    "TESTING", "DORMANT", "UP",
+    "UNKNOWN",
+    "NOTPRESENT",
+    "DOWN",
+    "LOWERLAYERDOWN",
+    "TESTING",
+    "DORMANT",
+    "UP",
   };
   if (state < 0) return "UNKNOWN";
-  if ((size_t)state >= sizeof(tab)/sizeof(tab[0])) return NULL;
+  if ((size_t)state >= sizeof(tab) / sizeof(tab[0])) return NULL;
   return tab[state];
 }
 
 static const char *hw_type_name(int type) {
   switch (type) {
-  case ARPHRD_ETHER:    return "ether";
-  case ARPHRD_LOOPBACK: return "loopback";
-  case ARPHRD_NONE:     return "none";
-  case ARPHRD_IEEE80211: return "ieee80211";
-  default:               return NULL;
+  case ARPHRD_ETHER:
+    return "ether";
+  case ARPHRD_LOOPBACK:
+    return "loopback";
+  case ARPHRD_NONE:
+    return "none";
+  case ARPHRD_IEEE80211:
+    return "ieee80211";
+  default:
+    return NULL;
   }
 }
 
 // header line up to and including "qlen N"; @peer/M-DOWN resolved from all
-static void print_link_head(const struct rtnl_link_info *li,
-                            const struct link_list *all, int show_mode,
-                            int show_queue, FILE *f) {
+static void
+print_link_head(const struct rtnl_link_info *li, const struct link_list *all, int show_mode, int show_queue, FILE *f) {
   char disp[2 * IF_NAMESIZE + 2];
-  int mdown = 0;
+  int  mdown = 0;
 
   disp[0] = '\0';
   if (li->link_if) {
@@ -332,11 +416,12 @@ static void print_link_head(const struct rtnl_link_info *li,
     if (m) fprintf(f, " master %s", m->name);
   }
   fprintf(f, " state %s", oper_state_name(li->operstate));
-  if (show_mode && li->linkmode >= 0)
-    fprintf(f, " mode %s", li->linkmode == 1 ? "DORMANT" : "DEFAULT");
+  if (show_mode && li->linkmode >= 0) fprintf(f, " mode %s", li->linkmode == 1 ? "DORMANT" : "DEFAULT");
   if (show_queue) {
-    if (li->group) fprintf(f, " group %u", li->group);
-    else fprintf(f, " group default");
+    if (li->group)
+      fprintf(f, " group %u", li->group);
+    else
+      fprintf(f, " group default");
   }
   fprintf(f, " qlen %u", li->txq_len);
 }
@@ -345,8 +430,7 @@ static void print_link_addr_line(const struct rtnl_link_info *li, FILE *f) {
   const char *sep = " brd ";
 
   if (li->flags & IFF_POINTOPOINT) sep = " peer ";
-  fprintf(f, "    link/%s %s", hw_type_name(li->type) ? hw_type_name(li->type) : "unknown",
-          li->hwaddr);
+  fprintf(f, "    link/%s %s", hw_type_name(li->type) ? hw_type_name(li->type) : "unknown", li->hwaddr);
   if (li->broadcast[0]) fprintf(f, "%s%s", sep, li->broadcast);
 }
 
@@ -365,10 +449,10 @@ static void print_link_full(const struct rtnl_link_info *li, const struct link_l
 }
 
 static int ip_link_show(int argc, const char **argv) {
-  struct link_list all = { NULL, 0, 0 };
-  const char *dev = NULL;
-  unsigned int want = 0;
-  int rc = 0;
+  struct link_list all  = {NULL, 0, 0};
+  const char      *dev  = NULL;
+  unsigned int     want = 0;
+  int              rc   = 0;
 
   while (argc > 0) {
     if (!strcmp(argv[0], "dev")) {
@@ -399,7 +483,7 @@ static int ip_link_show(int argc, const char **argv) {
 
 static int ip_link_set(int argc, const char **argv) {
   const char *dev;
-  int changed = 0;
+  int         changed = 0;
 
   if (argc > 0 && !strcmp(argv[0], "dev")) {
     argc--;
@@ -416,7 +500,7 @@ static int ip_link_set(int argc, const char **argv) {
     } else if (!strcmp(argv[0], "down")) {
       if (rtnl_link_down(dev) != 0) return fail_op("link set down");
     } else if (!strcmp(argv[0], "mtu")) {
-      char *end;
+      char         *end;
       unsigned long v;
       if (argc < 2) return usage_err("link set mtu N");
       v = strtoul(argv[1], &end, 0);
@@ -448,8 +532,7 @@ static int ip_link_set(int argc, const char **argv) {
 
 static int ip_link(int argc, const char **argv) {
   if (argc < 1) return ip_link_show(0, NULL);
-  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list"))
-    return ip_link_show(argc - 1, argv + 1);
+  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list")) return ip_link_show(argc - 1, argv + 1);
   if (!strcmp(argv[0], "set")) return ip_link_set(argc - 1, argv + 1);
   if (!strcmp(argv[0], "add") || !strcmp(argv[0], "del") || !strcmp(argv[0], "delete")) {
     fprintf(stderr, "ip: link %s: not supported\n", argv[0]);
@@ -464,7 +547,7 @@ static int ip_link(int argc, const char **argv) {
 // field order per iproute2 print_addrinfo
 static void print_addr(const struct rtnl_addr_rec *r, const char *dev) {
   const char *fam = r->family == AF_INET ? "inet" : r->family == AF_INET6 ? "inet6" : NULL;
-  char ns[16], vl[24], pl[24];
+  char        ns[16], vl[24], pl[24];
 
   if (!fam) return;
   if (opt_oneline) printf("%u: %s", r->ifindex, dev ? dev : "?");
@@ -476,8 +559,7 @@ static void print_addr(const struct rtnl_addr_rec *r, const char *dev) {
   printf("scope %s ", ns);
 
   // ifa flags in iproute2 table order
-  if (r->flags & IFA_F_SECONDARY)
-    printf("%s ", r->family == AF_INET6 ? "temporary" : "secondary");
+  if (r->flags & IFA_F_SECONDARY) printf("%s ", r->family == AF_INET6 ? "temporary" : "secondary");
   if (r->flags & IFA_F_NODAD) printf("nodad ");
   if (r->flags & IFA_F_OPTIMISTIC) printf("optimistic ");
   if (r->flags & IFA_F_DADFAILED) printf("dadfailed ");
@@ -498,10 +580,14 @@ static void print_addr(const struct rtnl_addr_rec *r, const char *dev) {
 
   if (r->has_cache) {
     printf("%s", opt_oneline ? "\\" : "\n");
-    if (r->valid_lft == 0xffffffffu) snprintf(vl, sizeof(vl), "forever");
-    else snprintf(vl, sizeof(vl), "%usec", r->valid_lft);
-    if (r->preferred_lft == 0xffffffffu) snprintf(pl, sizeof(pl), "forever");
-    else snprintf(pl, sizeof(pl), "%usec", r->preferred_lft);
+    if (r->valid_lft == 0xffffffffu)
+      snprintf(vl, sizeof(vl), "forever");
+    else
+      snprintf(vl, sizeof(vl), "%usec", r->valid_lft);
+    if (r->preferred_lft == 0xffffffffu)
+      snprintf(pl, sizeof(pl), "forever");
+    else
+      snprintf(pl, sizeof(pl), "%usec", r->preferred_lft);
     printf("       valid_lft %s preferred_lft %s\n", vl, pl);
   } else {
     fputc('\n', stdout);
@@ -509,11 +595,11 @@ static void print_addr(const struct rtnl_addr_rec *r, const char *dev) {
 }
 
 static int ip_addr_show(int argc, const char **argv) {
-  struct link_list links = { NULL, 0, 0 };
-  struct addr_list addrs = { NULL, 0, 0 };
-  const char *dev = NULL;
-  unsigned int want = 0;
-  int rc = 0;
+  struct link_list links = {NULL, 0, 0};
+  struct addr_list addrs = {NULL, 0, 0};
+  const char      *dev   = NULL;
+  unsigned int     want  = 0;
+  int              rc    = 0;
 
   while (argc > 0) {
     if (!strcmp(argv[0], "dev")) {
@@ -529,15 +615,14 @@ static int ip_addr_show(int argc, const char **argv) {
     want = if_nametoindex(dev);
     if (!want) return fail_op(dev);
   }
-  if (rtnl_links_query(cb_link, &links) != 0 ||
-      rtnl_addr_dump(opt_family, cb_addr, &addrs) != 0) {
+  if (rtnl_links_query(cb_link, &links) != 0 || rtnl_addr_dump(opt_family, cb_addr, &addrs) != 0) {
     rc = fail_op("addr show");
     goto out;
   }
   for (int i = 0; i < links.n; i++) {
-    const struct rtnl_link_info *li = &links.arr[i];
-    int shown = 0;
-    int brief;
+    const struct rtnl_link_info *li    = &links.arr[i];
+    int                          shown = 0;
+    int                          brief;
 
     if (want && li->index != (int)want) continue;
     for (int j = 0; j < addrs.n; j++) {
@@ -559,8 +644,7 @@ static int ip_addr_show(int argc, const char **argv) {
       }
     }
     for (int j = 0; j < addrs.n; j++) {
-      if (addrs.arr[j].ifindex == (unsigned int)li->index)
-        print_addr(&addrs.arr[j], li->name);
+      if (addrs.arr[j].ifindex == (unsigned int)li->index) print_addr(&addrs.arr[j], li->name);
     }
   }
 out:
@@ -571,12 +655,12 @@ out:
 
 static int ip_addr_modify(int del, int argc, const char **argv) {
   const char *ifname = NULL, *label = NULL, *cidr = NULL;
-  int scope = -1;
-  int lf;
+  int         scope = -1;
+  int         lf;
 
   if (argc < 2) return usage_err(del ? "addr del IFADDR dev IF" : "addr add IFADDR dev IF");
   cidr = argv[0];
-  lf = lit_family(cidr);
+  lf   = lit_family(cidr);
   if (!lf || (!del && !strchr(cidr, '/')))
     return usage_err(del ? "addr del IFADDR dev IF" : "addr add IFADDR/len dev IF");
   if (opt_family != AF_UNSPEC && opt_family != lf) return usage_err("address family mismatch");
@@ -632,10 +716,8 @@ static int ip_addr_flush(int argc, const char **argv) {
 static int ip_addr(int argc, const char **argv) {
   if (argc < 1) return ip_addr_show(0, NULL);
   if (!strcmp(argv[0], "add")) return ip_addr_modify(0, argc - 1, argv + 1);
-  if (!strcmp(argv[0], "del") || !strcmp(argv[0], "delete"))
-    return ip_addr_modify(1, argc - 1, argv + 1);
-  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list"))
-    return ip_addr_show(argc - 1, argv + 1);
+  if (!strcmp(argv[0], "del") || !strcmp(argv[0], "delete")) return ip_addr_modify(1, argc - 1, argv + 1);
+  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list")) return ip_addr_show(argc - 1, argv + 1);
   if (!strcmp(argv[0], "flush")) return ip_addr_flush(argc - 1, argv + 1);
   fprintf(stderr, "ip: addr: unknown command \"%s\"\n", argv[0]);
   return 2;
@@ -645,7 +727,7 @@ static int ip_addr(int argc, const char **argv) {
 
 // one route, iproute2 print_route field order for the v4/v6 unicast subset
 static void print_route(const struct rtnl_route_rec *r) {
-  char ns[16];
+  char        ns[16];
   const char *name;
 
   if (r->type && r->type != RTN_UNICAST) {
@@ -659,8 +741,10 @@ static void print_route(const struct rtnl_route_rec *r) {
   else
     printf("default ");
 
-  if (r->from[0]) printf("from %s ", r->from);
-  else if (r->src_len) printf("from 0/%d ", r->src_len);
+  if (r->from[0])
+    printf("from %s ", r->from);
+  else if (r->src_len)
+    printf("from 0/%d ", r->src_len);
   if (r->gateway[0]) printf("via %s ", r->gateway);
   if (r->oif) {
     char ifn[IF_NAMESIZE];
@@ -698,8 +782,8 @@ static void print_route(const struct rtnl_route_rec *r) {
     if (r->nh[i].onlink) printf("onlink ");
   }
   if (r->pref >= 0) {
-    static const char *const prefs[] = { "medium", "high", "low" }; /* RFC 4191 codes */
-    const char *pn = (size_t)r->pref < sizeof(prefs)/sizeof(prefs[0]) ? prefs[r->pref] : NULL;
+    static const char *const prefs[] = {"medium", "high", "low"}; /* RFC 4191 codes */
+    const char              *pn      = (size_t)r->pref < sizeof(prefs) / sizeof(prefs[0]) ? prefs[r->pref] : NULL;
     printf("pref %s", pn ? pn : (snprintf(ns, sizeof(ns), "%d", r->pref), ns));
   }
   fputc('\n', stdout);
@@ -712,11 +796,20 @@ static int show_route_cb(const struct rtnl_route_rec *r, void *ud) {
 }
 
 static int table_val(const char *arg, unsigned int *out) {
-  char *end;
+  char         *end;
   unsigned long v;
-  if (!strcmp(arg, "main")) { *out = RT_TABLE_MAIN; return 0; }
-  if (!strcmp(arg, "local")) { *out = RT_TABLE_LOCAL; return 0; }
-  if (!strcmp(arg, "default")) { *out = RT_TABLE_DEFAULT; return 0; }
+  if (!strcmp(arg, "main")) {
+    *out = RT_TABLE_MAIN;
+    return 0;
+  }
+  if (!strcmp(arg, "local")) {
+    *out = RT_TABLE_LOCAL;
+    return 0;
+  }
+  if (!strcmp(arg, "default")) {
+    *out = RT_TABLE_DEFAULT;
+    return 0;
+  }
   v = strtoul(arg, &end, 0);
   if (end == arg || *end) return -1;
   *out = (unsigned int)v;
@@ -738,8 +831,8 @@ static int fam_ok(int family, const char *lit) {
 }
 
 static int ip_route_show(int argc, const char **argv) {
-  unsigned int table = RT_TABLE_MAIN;
-  int family = opt_family == AF_UNSPEC ? AF_INET : opt_family;
+  unsigned int table  = RT_TABLE_MAIN;
+  int          family = opt_family == AF_UNSPEC ? AF_INET : opt_family;
 
   while (argc > 0) {
     if (!strcmp(argv[0], "table")) {
@@ -747,21 +840,19 @@ static int ip_route_show(int argc, const char **argv) {
       if (table_val(argv[1], &table) != 0) return usage_err("route table");
       argc -= 2;
       argv += 2;
-    } else if (!strcmp(argv[0], "root") || !strcmp(argv[0], "cache") ||
-               !strcmp(argv[0], "cloned")) {
+    } else if (!strcmp(argv[0], "root") || !strcmp(argv[0], "cache") || !strcmp(argv[0], "cloned")) {
       return usage_err("route show filter");
     } else {
       return usage_err("route show");
     }
   }
-  if (rtnl_route_dump(family, table, show_route_cb, NULL) != 0)
-    return fail_op("route show");
+  if (rtnl_route_dump(family, table, show_route_cb, NULL) != 0) return fail_op("route show");
   return 0;
 }
 
 static int ip_route_get(int argc, const char **argv) {
   const char *dst = NULL, *from = NULL;
-  int family = opt_family;
+  int         family = opt_family;
 
   if (argc < 1) return usage_err("route get DEST [from SRC]");
   dst = argv[0];
@@ -784,32 +875,33 @@ static int ip_route_get(int argc, const char **argv) {
     return usage_err("route get DEST");
   }
   if (from && !lit_family(from)) return usage_err("route get from SRC");
-  if (rtnl_route_get(family, dst, from, show_route_cb, NULL) != 0)
-    return fail_op("route get");
+  if (rtnl_route_get(family, dst, from, show_route_cb, NULL) != 0) return fail_op("route get");
   return 0;
 }
 
 // how: 0 add, 1 replace, 2 change, 3 del
 static int ip_route_modify(int how, int argc, const char **argv) {
   struct rtnl_route_req req;
-  int cmd = how == 3 ? RTM_DELROUTE : RTM_NEWROUTE;
-  int flags = 0;
-  int t;
-  int table_set = 0;
-  const char *what;
+  int                   cmd   = how == 3 ? RTM_DELROUTE : RTM_NEWROUTE;
+  int                   flags = 0;
+  int                   t;
+  int                   table_set = 0;
+  const char           *what;
 
   memset(&req, 0, sizeof(req));
-  req.family = opt_family;
-  req.table = RT_TABLE_MAIN;
+  req.family  = opt_family;
+  req.table   = RT_TABLE_MAIN;
   req.dst_len = -1;
-  req.metric = -1;
-  req.type = RTN_UNICAST;
+  req.metric  = -1;
+  req.type    = RTN_UNICAST;
 
-  if (how == 0) flags = NLM_F_CREATE | NLM_F_EXCL;
-  else if (how == 1) flags = NLM_F_CREATE | NLM_F_REPLACE;
-  else if (how == 2) flags = NLM_F_REPLACE;
-  what = how == 0 ? "route add" : how == 1 ? "route replace"
-         : how == 2 ? "route change" : "route del";
+  if (how == 0)
+    flags = NLM_F_CREATE | NLM_F_EXCL;
+  else if (how == 1)
+    flags = NLM_F_CREATE | NLM_F_REPLACE;
+  else if (how == 2)
+    flags = NLM_F_REPLACE;
+  what = how == 0 ? "route add" : how == 1 ? "route replace" : how == 2 ? "route change" : "route del";
 
   if (argc < 1) return usage_err("route command needs a destination");
   if (rtn_type_val(argv[0], &t) == 0) {
@@ -863,11 +955,10 @@ static int ip_route_modify(int how, int argc, const char **argv) {
     req.family = lf;
   }
   // local-ish types live in table local unless the caller named one
-  if (!table_set && (req.type == RTN_LOCAL || req.type == RTN_BROADCAST ||
-      req.type == RTN_NAT || req.type == RTN_ANYCAST))
+  if (!table_set &&
+      (req.type == RTN_LOCAL || req.type == RTN_BROADCAST || req.type == RTN_NAT || req.type == RTN_ANYCAST))
     req.table = RT_TABLE_LOCAL;
-  if ((req.dst && !fam_ok(req.family, req.dst)) ||
-      (req.via && !fam_ok(req.family, req.via)) ||
+  if ((req.dst && !fam_ok(req.family, req.dst)) || (req.via && !fam_ok(req.family, req.via)) ||
       (req.src && !fam_ok(req.family, req.src)))
     return usage_err("address family mismatch");
   if (rtnl_route_modify(cmd, flags, &req) != 0) return fail_op(what);
@@ -877,12 +968,10 @@ static int ip_route_modify(int how, int argc, const char **argv) {
 static int ip_route(int argc, const char **argv) {
   if (argc < 1) return ip_route_show(0, NULL);
   if (!strcmp(argv[0], "add")) return ip_route_modify(0, argc - 1, argv + 1);
-  if (!strcmp(argv[0], "del") || !strcmp(argv[0], "delete"))
-    return ip_route_modify(3, argc - 1, argv + 1);
+  if (!strcmp(argv[0], "del") || !strcmp(argv[0], "delete")) return ip_route_modify(3, argc - 1, argv + 1);
   if (!strcmp(argv[0], "replace")) return ip_route_modify(1, argc - 1, argv + 1);
   if (!strcmp(argv[0], "change")) return ip_route_modify(2, argc - 1, argv + 1);
-  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list"))
-    return ip_route_show(argc - 1, argv + 1);
+  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list")) return ip_route_show(argc - 1, argv + 1);
   if (!strcmp(argv[0], "get")) return ip_route_get(argc - 1, argv + 1);
   fprintf(stderr, "ip: route: unknown command \"%s\"\n", argv[0]);
   return 2;
@@ -934,14 +1023,13 @@ static int ip_neigh_show(int argc, const char **argv) {
       return usage_err("neigh show");
     }
   }
-  if (rtnl_neigh_dump(opt_family, dev, show_neigh_cb, NULL) != 0)
-    return fail_op("neigh show");
+  if (rtnl_neigh_dump(opt_family, dev, show_neigh_cb, NULL) != 0) return fail_op("neigh show");
   return 0;
 }
 
 static int ip_neigh_modify(int del, int replace, int argc, const char **argv) {
   const char *dst, *dev = NULL, *lladdr = NULL;
-  int state = del ? 0 : NUD_PERMANENT;
+  int         state = del ? 0 : NUD_PERMANENT;
 
   if (argc < 1) return usage_err("neigh command needs an address");
   dst = argv[0];
@@ -969,10 +1057,14 @@ static int ip_neigh_modify(int del, int replace, int argc, const char **argv) {
     }
   }
   if (!dev) return usage_err("dev is required");
-  if (rtnl_neigh_modify(del ? RTM_DELNEIGH : RTM_NEWNEIGH,
-                        del ? 0 : (replace ? NLM_F_CREATE | NLM_F_REPLACE
-                                           : NLM_F_CREATE | NLM_F_EXCL),
-                        dev, dst, lladdr, state) != 0)
+  if (rtnl_neigh_modify(
+        del ? RTM_DELNEIGH : RTM_NEWNEIGH,
+        del ? 0 : (replace ? NLM_F_CREATE | NLM_F_REPLACE : NLM_F_CREATE | NLM_F_EXCL),
+        dev,
+        dst,
+        lladdr,
+        state
+      ) != 0)
     return fail_op(del ? "neigh del" : "neigh add");
   return 0;
 }
@@ -981,10 +1073,8 @@ static int ip_neigh(int argc, const char **argv) {
   if (argc < 1) return ip_neigh_show(0, NULL);
   if (!strcmp(argv[0], "add")) return ip_neigh_modify(0, 0, argc - 1, argv + 1);
   if (!strcmp(argv[0], "replace")) return ip_neigh_modify(0, 1, argc - 1, argv + 1);
-  if (!strcmp(argv[0], "del") || !strcmp(argv[0], "delete"))
-    return ip_neigh_modify(1, 0, argc - 1, argv + 1);
-  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list"))
-    return ip_neigh_show(argc - 1, argv + 1);
+  if (!strcmp(argv[0], "del") || !strcmp(argv[0], "delete")) return ip_neigh_modify(1, 0, argc - 1, argv + 1);
+  if (!strcmp(argv[0], "show") || !strcmp(argv[0], "list")) return ip_neigh_show(argc - 1, argv + 1);
   fprintf(stderr, "ip: neigh: unknown command \"%s\"\n", argv[0]);
   return 2;
 }
@@ -1005,10 +1095,14 @@ static int main_ip(int argc, const char **argv) {
       opt_family = AF_INET6;
     } else if (!strcmp(argv[0], "-f")) {
       if (argc < 2) return usage_err("-f needs an argument");
-      if (!strcmp(argv[1], "inet")) opt_family = AF_INET;
-      else if (!strcmp(argv[1], "inet6")) opt_family = AF_INET6;
-      else if (!strcmp(argv[1], "link")) opt_family = AF_PACKET;
-      else return usage_err("-f family");
+      if (!strcmp(argv[1], "inet"))
+        opt_family = AF_INET;
+      else if (!strcmp(argv[1], "inet6"))
+        opt_family = AF_INET6;
+      else if (!strcmp(argv[1], "link"))
+        opt_family = AF_PACKET;
+      else
+        return usage_err("-f family");
       argc--;
       argv++;
     } else {
@@ -1038,7 +1132,6 @@ static int main_ip(int argc, const char **argv) {
   return 1;
 }
 
-__attribute__((constructor))
-static void register_ip(void) {
+__attribute__((constructor)) static void register_ip(void) {
   cli_register("ip", main_ip);
 }

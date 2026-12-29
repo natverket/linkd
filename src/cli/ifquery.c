@@ -11,19 +11,22 @@
 // Read-only kernel client. Prints link state as the kernel holds it.
 
 static void print_flags(unsigned int flags) {
-  static const struct { unsigned int bit; const char *name; } table[] = {
-    { IFF_UP,        "up"        },
-    { IFF_BROADCAST, "broadcast" },
-    { IFF_DEBUG,     "debug"     },
-    { IFF_LOOPBACK,  "loopback"  },
-    { IFF_POINTOPOINT, "pointopoint" },
-    { IFF_RUNNING,   "running"   },
-    { IFF_NOARP,     "noarp"     },
-    { IFF_PROMISC,   "promisc"   },
-    { IFF_ALLMULTI,  "allmulti"  },
-    { IFF_MASTER,    "master"    },
-    { IFF_SLAVE,     "slave"     },
-    { IFF_MULTICAST, "multicast" },
+  static const struct {
+    unsigned int bit;
+    const char  *name;
+  } table[] = {
+    {IFF_UP, "up"},
+    {IFF_BROADCAST, "broadcast"},
+    {IFF_DEBUG, "debug"},
+    {IFF_LOOPBACK, "loopback"},
+    {IFF_POINTOPOINT, "pointopoint"},
+    {IFF_RUNNING, "running"},
+    {IFF_NOARP, "noarp"},
+    {IFF_PROMISC, "promisc"},
+    {IFF_ALLMULTI, "allmulti"},
+    {IFF_MASTER, "master"},
+    {IFF_SLAVE, "slave"},
+    {IFF_MULTICAST, "multicast"},
   };
   int first = 1;
 
@@ -45,8 +48,7 @@ static void print_info(const struct rtnl_link_info *i) {
   print_flags(i->flags);
   printf("  mtu %d\n", i->mtu);
   if (i->hwaddr[0]) printf("  hwaddr %s\n", i->hwaddr);
-  for (int a = 0; a < i->addr_n; a++)
-    printf("  address %s/%d\n", i->addrs[a].text, i->addrs[a].prefixlen);
+  for (int a = 0; a < i->addr_n; a++) printf("  address %s/%d\n", i->addrs[a].text, i->addrs[a].prefixlen);
   if (i->addr_truncated) printf("  addresses-truncated yes\n");
 }
 
@@ -61,8 +63,8 @@ static int print_all(const struct rtnl_link_info *i, void *ud) {
 
 static int main_ifquery(int argc, const char **argv) {
   struct rtnl_link_info info;
-  const char *name = NULL;
-  int all = 0;
+  const char           *name = NULL;
+  int                   all  = 0;
 
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-a") || !strcmp(argv[i], "--all")) {
@@ -101,7 +103,6 @@ static int main_ifquery(int argc, const char **argv) {
   return 0;
 }
 
-__attribute__((constructor))
-static void register_ifquery(void) {
+__attribute__((constructor)) static void register_ifquery(void) {
   cli_register("ifquery", main_ifquery);
 }

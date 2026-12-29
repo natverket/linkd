@@ -18,7 +18,6 @@ static int main_linkctl(int argc, const char **argv) {
   return linkd_call(argv[1], params);
 }
 
-__attribute__((constructor))
-static void register_linkctl(void) {
+__attribute__((constructor)) static void register_linkctl(void) {
   cli_register("linkctl", main_linkctl);
 }

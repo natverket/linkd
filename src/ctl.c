@@ -19,14 +19,14 @@
 #include "ctl.h"
 #include "ctl/registry.h"
 
-#define CTL_TIMEOUT_S 5
-#define CTL_LINE_MAX  (64 * 1024)
-#define CTL_BACKLOG   8
+#define CTL_TIMEOUT_S      5
+#define CTL_LINE_MAX       (64 * 1024)
+#define CTL_BACKLOG        8
 #define CTL_JSON_MAX_DEPTH 32
-#define CAP_NET_ADMIN_BIT 12
+#define CAP_NET_ADMIN_BIT  12
 
 #ifndef SO_PEERPIDFD
-#define SO_PEERPIDFD 91  /* linux/socket.h, kernel >= 5.14 */
+#define SO_PEERPIDFD 91 /* linux/socket.h, kernel >= 5.14 */
 #endif
 
 static int   listener_fd = -1;
@@ -40,7 +40,7 @@ const char *ctl_config_path(void) {
 // peer gate: pidfd -> fdinfo Pid: -> CapEff has CAP_NET_ADMIN; uid 0 passes
 
 static int pidfd_to_pid(int pidfd, pid_t *pid_out) {
-  char path[64], line[256];
+  char  path[64], line[256];
   FILE *f;
 
   snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", pidfd);
@@ -60,7 +60,7 @@ static int pidfd_to_pid(int pidfd, pid_t *pid_out) {
 }
 
 static int pid_has_cap_net_admin(pid_t pid) {
-  char path[64], line[256];
+  char  path[64], line[256];
   FILE *f;
 
   snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
@@ -81,13 +81,12 @@ static int pid_has_cap_net_admin(pid_t pid) {
 // fail closed on unreadable/unexpected peer data
 static int peer_allowed(int fd) {
   struct ucred cred;
-  socklen_t len = sizeof(cred);
-  int pidfd = -1;
-  socklen_t pidfd_len = sizeof(pidfd);
-  pid_t pid = -1;
+  socklen_t    len       = sizeof(cred);
+  int          pidfd     = -1;
+  socklen_t    pidfd_len = sizeof(pidfd);
+  pid_t        pid       = -1;
 
-  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.uid == 0)
-    return 1;
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.uid == 0) return 1;
 
   if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &pidfd_len) != 0) {
     log_warn("ctl: SO_PEERPIDFD: %s", strerror(errno));
@@ -125,14 +124,15 @@ static void echo_id(JSON_Object *resp, const JSON_Value *id) {
 }
 
 // code 0 -> result (NULL = default complete); else error; result consumed
-static JSON_Value *make_response(const JSON_Value *id, JSON_Value *result,
-                                 int code, const char *msg) {
-  JSON_Value *v = json_value_init_object();
+static JSON_Value *make_response(const JSON_Value *id, JSON_Value *result, int code, const char *msg) {
+  JSON_Value  *v = json_value_init_object();
   JSON_Object *o = json_value_get_object(v);
 
   json_object_set_string(o, "jsonrpc", "2.0");
-  if (id) echo_id(o, id);
-  else json_object_set_null(o, "id");
+  if (id)
+    echo_id(o, id);
+  else
+    json_object_set_null(o, "id");
 
   if (code == 0) {
     if (!result) {
@@ -151,9 +151,9 @@ static JSON_Value *make_response(const JSON_Value *id, JSON_Value *result,
 }
 
 static void send_value(int fd, JSON_Value *v) {
-  char *s = json_serialize_to_string(v);
+  char  *s = json_serialize_to_string(v);
   size_t len, off = 0;
-  char nl = '\n';
+  char   nl = '\n';
 
   if (!s) {
     log_error("ctl: serialize failed");
@@ -161,9 +161,9 @@ static void send_value(int fd, JSON_Value *v) {
   }
   len = strlen(s);
   while (off < len + 1) {
-    const char *src = off < len ? s + off : &nl;
-    size_t want = off < len ? len - off : 1;
-    ssize_t n = write(fd, src, want);
+    const char *src  = off < len ? s + off : &nl;
+    size_t      want = off < len ? len - off : 1;
+    ssize_t     n    = write(fd, src, want);
     if (n <= 0) {
       if (n < 0 && errno == EINTR) continue;
       log_warn("ctl: write: %s", strerror(errno));
@@ -177,13 +177,20 @@ static void send_value(int fd, JSON_Value *v) {
 // schema subset: type/properties/required; undeclared rejected, _meta allowed
 static const char *value_type_name(JSON_Value_Type t) {
   switch (t) {
-  case JSONNull: return "null";
-  case JSONBoolean: return "boolean";
-  case JSONNumber: return "number";
-  case JSONString: return "string";
-  case JSONObject: return "object";
-  case JSONArray: return "array";
-  default: return "invalid";
+  case JSONNull:
+    return "null";
+  case JSONBoolean:
+    return "boolean";
+  case JSONNumber:
+    return "number";
+  case JSONString:
+    return "string";
+  case JSONObject:
+    return "object";
+  case JSONArray:
+    return "array";
+  default:
+    return "invalid";
   }
 }
 
@@ -192,11 +199,10 @@ static int type_ok(const JSON_Value *prop, const JSON_Value *val) {
   return !want || strcmp(want, value_type_name(json_value_get_type(val))) == 0;
 }
 
-static int validate_params(const JSON_Object *schema, const JSON_Object *params,
-                           char *msg, size_t msgsz) {
+static int validate_params(const JSON_Object *schema, const JSON_Object *params, char *msg, size_t msgsz) {
   const JSON_Object *props;
-  const JSON_Array *req;
-  size_t i, n;
+  const JSON_Array  *req;
+  size_t             i, n;
 
   if (!schema) {
     snprintf(msg, msgsz, "malformed input schema");
@@ -206,8 +212,8 @@ static int validate_params(const JSON_Object *schema, const JSON_Object *params,
 
   n = params ? json_object_get_count(params) : 0;
   for (i = 0; i < n; i++) {
-    const char *key = json_object_get_name(params, i);
-    const JSON_Value *val = json_object_get_value_at(params, i);
+    const char       *key  = json_object_get_name(params, i);
+    const JSON_Value *val  = json_object_get_value_at(params, i);
     const JSON_Value *prop = props ? json_object_get_value(props, key) : NULL;
 
     if (!key) {
@@ -239,18 +245,18 @@ static int validate_params(const JSON_Object *schema, const JSON_Object *params,
 
 // reply NULL = notification (no id)
 static void handle_request(JSON_Value *req, JSON_Value **reply) {
-  JSON_Object *o = json_value_get_object(req);
-  const JSON_Value *id = o ? json_object_get_value(o, "id") : NULL;
-  const JSON_Value *params = o ? json_object_get_value(o, "params") : NULL;
+  JSON_Object             *o      = json_value_get_object(req);
+  const JSON_Value        *id     = o ? json_object_get_value(o, "id") : NULL;
+  const JSON_Value        *params = o ? json_object_get_value(o, "params") : NULL;
   const struct ctl_method *m;
-  const char *method, *ver;
-  JSON_Value *result = NULL;
-  int code = 0;
-  const char *msg = NULL;
+  const char              *method, *ver;
+  JSON_Value              *result = NULL;
+  int                      code   = 0;
+  const char              *msg    = NULL;
 
   *reply = NULL;
 
-  ver = o ? json_object_get_string(o, "jsonrpc") : NULL;
+  ver    = o ? json_object_get_string(o, "jsonrpc") : NULL;
   method = o ? json_object_get_string(o, "method") : NULL;
   if (!o || !method || !ver || strcmp(ver, "2.0")) {
     *reply = make_response(id, NULL, -32600, "invalid request");
@@ -264,16 +270,19 @@ static void handle_request(JSON_Value *req, JSON_Value **reply) {
   m = ctl_lookup(method);
   if (!m) {
     code = -32601;
-    msg = "method not found";
+    msg  = "method not found";
   } else {
     JSON_Value *schema = json_parse_string(m->input_schema);
-    char vmsg[128];
+    char        vmsg[128];
 
-    if (validate_params(json_value_get_object(schema),
-                        params ? json_value_get_object(params) : NULL,
-                        vmsg, sizeof(vmsg)) != 0) {
+    if (validate_params(
+          json_value_get_object(schema),
+          params ? json_value_get_object(params) : NULL,
+          vmsg,
+          sizeof(vmsg)
+        ) != 0) {
       code = -32602;
-      msg = vmsg;
+      msg  = vmsg;
     } else {
       result = m->fn(params, &code, &msg);
     }
@@ -289,10 +298,10 @@ static void handle_request(JSON_Value *req, JSON_Value **reply) {
 
 // all-notification batch: no response
 static void handle_batch(int fd, JSON_Value *arr) {
-  JSON_Array *a = json_value_get_array(arr);
-  size_t count = json_array_get_count(a);
+  JSON_Array *a     = json_value_get_array(arr);
+  size_t      count = json_array_get_count(a);
   JSON_Value *outer = NULL;
-  JSON_Array *outs = NULL;
+  JSON_Array *outs  = NULL;
 
   if (count == 0) {
     JSON_Value *bad = make_response(NULL, NULL, -32600, "invalid request");
@@ -307,7 +316,7 @@ static void handle_batch(int fd, JSON_Value *arr) {
     if (!reply) continue;
     if (!outer) {
       outer = json_value_init_array();
-      outs = json_value_get_array(outer);
+      outs  = json_value_get_array(outer);
     }
     json_array_append_value(outs, reply);
   }
@@ -321,12 +330,16 @@ static int line_too_deep(const char *s) {
 
   for (; *s; s++) {
     if (in_str) {
-      if (esc) esc = 0;
-      else if (*s == '\\') esc = 1;
-      else if (*s == '"') in_str = 0;
+      if (esc)
+        esc = 0;
+      else if (*s == '\\')
+        esc = 1;
+      else if (*s == '"')
+        in_str = 0;
       continue;
     }
-    if (*s == '"') in_str = 1;
+    if (*s == '"')
+      in_str = 1;
     else if (*s == '[' || *s == '{') {
       if (++depth > CTL_JSON_MAX_DEPTH) return 1;
     } else if (*s == ']' || *s == '}') {
@@ -338,15 +351,15 @@ static int line_too_deep(const char *s) {
 
 // newline-framed requests until EOF/timeout/error; parks in sched_fd_set_await; owns fd
 void ctl_serve(int fd) {
-  char line[CTL_LINE_MAX];
-  size_t len = 0;
-  int discard = 0;
+  char   line[CTL_LINE_MAX];
+  size_t len     = 0;
+  int    discard = 0;
 
   for (;;) {
-    struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-    char chunk[4096];
-    ssize_t got;
-    ssize_t i;
+    struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
+    char          chunk[4096];
+    ssize_t       got;
+    ssize_t       i;
 
     if (sched_fd_set_await(&pfd, 1, CTL_TIMEOUT_S * 1000) <= 0) break;
 
@@ -358,7 +371,7 @@ void ctl_serve(int fd) {
     }
 
     for (i = 0; i < got; i++) {
-      char c = chunk[i];
+      char        c = chunk[i];
       JSON_Value *req, *reply = NULL;
 
       if (discard) {
@@ -414,8 +427,8 @@ int ctl_listener_fd(void) {
 
 // gated blocking fd (caller closes), -1 = none/refused
 int ctl_accept(void) {
-  struct timeval tv = { .tv_sec = CTL_TIMEOUT_S, .tv_usec = 0 };
-  int fd;
+  struct timeval tv = {.tv_sec = CTL_TIMEOUT_S, .tv_usec = 0};
+  int            fd;
 
   // accepted fd stays blocking: EAGAIN would read as EOF
   fd = accept(listener_fd, NULL, NULL);

@@ -11,7 +11,7 @@
 
 #include "config.h"
 
-#define CFG_MAX_NS  8
+#define CFG_MAX_NS 8
 
 struct cfg_ns {
   char                name[32];
@@ -19,14 +19,12 @@ struct cfg_ns {
 };
 
 static struct cfg_ns ns_tab[CFG_MAX_NS];
-static int ns_count = 0;
+static int           ns_count = 0;
 
 static int cfg_errored = 0;
 
-static void cfg_reg_add(struct cfg_ns *ns, const char *name, cnf_directive_fn fn,
-    void *udata_reg);
-static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse);
+static void                  cfg_reg_add(struct cfg_ns *ns, const char *name, cnf_directive_fn fn, void *udata_reg);
+static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 
 void cfg_error(const char *fmt, ...) {
   va_list ap;
@@ -36,20 +34,24 @@ void cfg_error(const char *fmt, ...) {
   fprintf(stderr, "\n");
   va_end(ap);
   cfg_errored = 1;
-  cnf_errno = EINVAL;
+  cnf_errno   = EINVAL;
 }
 
-int  cfg_error_occurred(void) { return cfg_errored; }
-void cfg_error_reset(void)    { cfg_errored = 0; }
+int cfg_error_occurred(void) {
+  return cfg_errored;
+}
+void cfg_error_reset(void) {
+  cfg_errored = 0;
+}
 
 // budgets: corrupt input -> E2BIG, no unbounded allocation
 static void cfg_budgets_set(void) {
   static int done = 0;
   if (done) return;
-  done = 1;
-  cnf_max_argc = 128;
+  done            = 1;
+  cnf_max_argc    = 128;
   cnf_max_arg_len = 4096;
-  cnf_max_octets = 65536;
+  cnf_max_octets  = 65536;
 }
 
 struct cfg_ns *cfg_ns_get(const char *name) {
@@ -71,12 +73,10 @@ struct cfg_ns *cfg_ns_get(const char *name) {
   return ns;
 }
 
-static void cfg_reg_add(struct cfg_ns *ns, const char *name, cnf_directive_fn fn,
-    void *udata_reg) {
+static void cfg_reg_add(struct cfg_ns *ns, const char *name, cnf_directive_fn fn, void *udata_reg) {
   cnf_registry_register(&ns->reg, name, fn, udata_reg);
   if (cnf_errno)
-    fprintf(stderr, "config: registering `%s` failed: %s\n", name,
-        cnf_errmsg ? cnf_errmsg : strerror(cnf_errno));
+    fprintf(stderr, "config: registering `%s` failed: %s\n", name, cnf_errmsg ? cnf_errmsg : strerror(cnf_errno));
 }
 
 void cfg_register_directive(struct cfg_ns *ns, const char *name, cnf_directive_fn fn) {
@@ -100,21 +100,21 @@ static int name_is_runparts(const char *name) {
 
 // udata_parse: cfg_parse context
 struct cfg_parse_ctx {
-  struct cfg_ns   *ns;
-  const char      *wd;
-  void            *user;
+  struct cfg_ns *ns;
+  const char    *wd;
+  void          *user;
 };
 
 // source: glob + recursive parse; source-directory (udata_reg=1):
 // <dir>/* glob + run-parts filter, 1 arg
-static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse) {
-  struct cfg_parse_ctx *ctx = udata_parse;
-  int runparts = (int)(uintptr_t)udata_reg;
-  glob_t globbuf;
-  int globflags;
-  int globrc;
-  int i;
+static struct cnf_directive *
+cfg_handle_source(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  struct cfg_parse_ctx *ctx      = udata_parse;
+  int                   runparts = (int)(uintptr_t)udata_reg;
+  glob_t                globbuf;
+  int                   globflags;
+  int                   globrc;
+  int                   i;
 
   (void)fd;
 
@@ -133,23 +133,22 @@ static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *d
 
   globflags = GLOB_ERR;
   for (i = 0; i < (int)dir->argc; i++) {
-    const char *arg = dir->argv[i];
+    const char *arg    = dir->argv[i];
     const char *suffix = "";
-    char *strtmp;
+    char       *strtmp;
     if (!arg[0]) {
       // guards arg[strlen(arg)-1] below
       cfg_error("`%s` argument is empty", dir->name);
       globfree(&globbuf);
       return NULL;
     }
-    if (runparts)
-      suffix = (arg[strlen(arg)-1] == '/') ? "*" : "/*";
+    if (runparts) suffix = (arg[strlen(arg) - 1] == '/') ? "*" : "/*";
     if (arg[0] == '/') {
       strtmp = malloc(strlen(arg) + strlen(suffix) + 1);
       sprintf(strtmp, "%s%s", arg, suffix);
     } else if (ctx->wd) {
       // relative pattern anchored at wd
-      strtmp = malloc(snprintf(NULL, 0, "%s/%s%s", ctx->wd, arg, suffix)+1);
+      strtmp = malloc(snprintf(NULL, 0, "%s/%s%s", ctx->wd, arg, suffix) + 1);
       sprintf(strtmp, "%s/%s%s", ctx->wd, arg, suffix);
     } else {
       // wd NULL: relative pattern used as-is
@@ -170,9 +169,9 @@ static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *d
   for (i = 0; i < (int)globbuf.gl_pathc; i++) {
     const char *path = globbuf.gl_pathv[i];
     if (runparts) {
-      char *bcopy = strdup(path);
-      const char *base = basename(bcopy);
-      int ok = name_is_runparts(base);
+      char       *bcopy = strdup(path);
+      const char *base  = basename(bcopy);
+      int         ok    = name_is_runparts(base);
       if (!ok) {
         fprintf(stderr, "config: source-directory: skipping `%s` (not run-parts safe)\n", base);
       }
@@ -203,7 +202,7 @@ static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *d
 }
 
 int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
-  struct cfg_parse_ctx ctx;
+  struct cfg_parse_ctx  ctx;
   struct cnf_directive *dir;
 
   if (!ns) {
@@ -211,8 +210,8 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
     return CFG_RET_ERROR;
   }
 
-  ctx.ns = ns;
-  ctx.wd = wd;
+  ctx.ns   = ns;
+  ctx.wd   = wd;
   ctx.user = user;
 
   dir = cnf_registry_parse(&ns->reg, fd, &ctx);
@@ -223,11 +222,8 @@ int cfg_parse(struct cfg_ns *ns, const char *wd, FILE *fd, void *user) {
   }
   if (cnf_errno) {
     // handler detail already on stderr via cfg_error
-    if (!cfg_error_occurred())
-      fprintf(stderr, "config: %s\n", cnf_errmsg ? cnf_errmsg : strerror(cnf_errno));
+    if (!cfg_error_occurred()) fprintf(stderr, "config: %s\n", cnf_errmsg ? cnf_errmsg : strerror(cnf_errno));
     return CFG_RET_ERROR;
   }
   return CFG_RET_OK;
 }
-
-

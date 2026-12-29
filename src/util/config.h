@@ -7,7 +7,7 @@
 #include "finwo/cnfparse_registry.h"
 
 #define CFG_RET_ERROR -1
-#define CFG_RET_OK     0
+#define CFG_RET_OK    0
 
 // config: stderr + errored + cnf_errno -> halts registry dispatch
 // reject: cfg_error + NULL; handed-in dir never freed/returned by handler

@@ -32,7 +32,6 @@ static int main_ifup(int argc, const char **argv) {
   return 0;
 }
 
-__attribute__((constructor))
-static void register_ifup(void) {
+__attribute__((constructor)) static void register_ifup(void) {
   cli_register("ifup", main_ifup);
 }

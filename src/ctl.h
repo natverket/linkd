@@ -7,13 +7,13 @@
 
 #define CTL_SOCKET_PATH "/var/run/linkd.sock"
 
-int  ctl_init(const char *config_path);   // NULL = default path
+int  ctl_init(const char *config_path); // NULL = default path
 void ctl_fini(void);
 
-const char *ctl_config_path(void);        // reload handlers read it here
+const char *ctl_config_path(void); // reload handlers read it here
 
 int  ctl_listener_fd(void);
-int  ctl_accept(void);                    // -1: none pending or refused
-void ctl_serve(int fd);                   // owns+closes fd; sched waits
+int  ctl_accept(void);  // -1: none pending or refused
+void ctl_serve(int fd); // owns+closes fd; sched waits
 
 #endif // __LINKD_CTL_H__

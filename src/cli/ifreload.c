@@ -6,11 +6,11 @@
 #include "registry.h"
 
 static int main_ifreload(int argc, const char **argv) {
-  (void)argc; (void)argv;
+  (void)argc;
+  (void)argv;
   return linkd_call("reload", NULL);
 }
 
-__attribute__((constructor))
-static void register_ifreload(void) {
+__attribute__((constructor)) static void register_ifreload(void) {
   cli_register("ifreload", main_ifreload);
 }

@@ -7,11 +7,13 @@
 // `source` works here too.
 
 struct linkd_daemon_cfg {
-  char  **iface;    size_t iface_n;
+  char **iface;
+  size_t iface_n;
 
   // argv template for `method dhcp`, each element rendered per interface.
   // Empty means autodetect.
-  char  **dhcp_client; size_t dhcp_client_n;
+  char **dhcp_client;
+  size_t dhcp_client_n;
 };
 
 void daemon_cfg_register(void);

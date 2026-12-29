@@ -32,7 +32,6 @@ static int main_ifdown(int argc, const char **argv) {
   return 0;
 }
 
-__attribute__((constructor))
-static void register_ifdown(void) {
+__attribute__((constructor)) static void register_ifdown(void) {
   cli_register("ifdown", main_ifdown);
 }

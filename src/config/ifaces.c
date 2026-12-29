@@ -9,11 +9,11 @@
 
 #include "ifaces.h"
 
-static struct linkd_iface *ifaces = NULL;
+static struct linkd_iface *ifaces      = NULL;
 static struct linkd_iface *ifaces_tail = NULL;
 
 // -1 sentinel where 0 is a valid value; set every sentinel here only
-static struct linkd_iface * iface_new(const char *name) {
+static struct linkd_iface *iface_new(const char *name) {
   struct linkd_iface *ifc = calloc(1, sizeof(*ifc));
   if (!ifc) return NULL;
   ifc->name              = name ? strdup(name) : NULL;
@@ -50,24 +50,27 @@ bool iface_method_is(const struct linkd_iface *ifc, const char *method) {
 #define VRF_TABLE_AUTO_BASE 1001
 static int vrf_table_auto(const char *name) {
   struct linkd_iface *cur;
-  int candidate;
+  int                 candidate;
   for (candidate = VRF_TABLE_AUTO_BASE; candidate < 2147483647; candidate++) {
     int taken = 0;
     for (cur = ifaces; cur; cur = cur->next) {
       // re-parsing own stanza keeps existing table
       if (name && cur->name && !strcmp(cur->name, name)) continue;
-      if (cur->vrf_table == candidate) { taken = 1; break; }
+      if (cur->vrf_table == candidate) {
+        taken = 1;
+        break;
+      }
     }
     if (!taken) return candidate;
   }
   return -1;
 }
 
-struct linkd_iface * ifaces_list(void) {
+struct linkd_iface *ifaces_list(void) {
   return ifaces;
 }
 
-struct linkd_iface * ifaces_find(const char *name) {
+struct linkd_iface *ifaces_find(const char *name) {
   struct linkd_iface *cur;
   for (cur = ifaces; cur; cur = cur->next) {
     if (!strcmp(cur->name, name)) return cur;
@@ -82,7 +85,7 @@ void ifaces_set_auto(const char *name, int flag) {
     return;
   }
   // placeholder: `auto` may precede `iface`
-  cur = iface_new(name);
+  cur            = iface_new(name);
   cur->auto_flag = flag;
   if (ifaces_tail) {
     ifaces_tail->next = cur;
@@ -95,7 +98,7 @@ void ifaces_set_auto(const char *name, int flag) {
 void ifaces_free(void) {
   struct linkd_iface *cur = ifaces;
   struct linkd_iface *next;
-  struct iface_addr *a, *anext;
+  struct iface_addr  *a, *anext;
   while (cur) {
     next = cur->next;
     free(cur->name);
@@ -121,13 +124,13 @@ void ifaces_free(void) {
     free(cur);
     cur = next;
   }
-  ifaces = NULL;
+  ifaces      = NULL;
   ifaces_tail = NULL;
 }
 
 static void iface_add_addr(struct linkd_iface *iface, const char *addr, const char *netmask) {
   struct iface_addr *a = calloc(1, sizeof(*a));
-  a->address = strdup(addr);
+  a->address           = strdup(addr);
   if (netmask) a->netmask = strdup(netmask);
   a->next = NULL;
   if (!iface->addrs) {
@@ -140,9 +143,10 @@ static void iface_add_addr(struct linkd_iface *iface, const char *addr, const ch
 }
 
 // auto <if> [<if> ...]
-struct cnf_directive * cfg_parse_auto(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse) {
-  (void)fd; (void)udata_reg; (void)udata_parse;
+struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)udata_reg;
+  (void)udata_parse;
   int i;
   for (i = 0; i < (int)dir->argc; i++) {
     ifaces_set_auto(dir->argv[i], 1);
@@ -151,18 +155,18 @@ struct cnf_directive * cfg_parse_auto(FILE *fd, struct cnf_directive *dir,
 }
 
 // `iface <name> [inet|inet6 <method>]`
-struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse) {
-  struct linkd_iface *iface;
+struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  struct linkd_iface   *iface;
   struct cnf_directive *sub = NULL;
-  (void)udata_reg; (void)udata_parse;
+  (void)udata_reg;
+  (void)udata_parse;
 
   if (dir->argc < 1 || dir->argc > 3) {
     cfg_error("`iface` directive: expected `iface <name>` or `iface <name> inet <method>`");
     goto fail;
   }
 
-  const char *name = dir->argv[0];
+  const char *name   = dir->argv[0];
   const char *family = NULL;
   const char *method = NULL;
 
@@ -183,7 +187,7 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
   }
 
   // reuse `auto` placeholder; full stanzas get separate nodes
-  iface = ifaces_find(name);
+  iface               = ifaces_find(name);
   int was_placeholder = 0;
   if (iface && !iface->method && !iface->family && !iface->addrs) {
     was_placeholder = 1;
@@ -197,7 +201,7 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
     iface->method = method ? strdup(method) : NULL;
     iface->family = family ? strdup(family) : NULL;
   } else {
-    iface = iface_new(name);
+    iface         = iface_new(name);
     iface->method = method ? strdup(method) : NULL;
     iface->family = family ? strdup(family) : NULL;
     if (ifaces_tail) {
@@ -212,28 +216,27 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
   char *dot = strrchr(iface->name, '.');
   if (dot && !iface->vlan_raw_device) {
     char *end = NULL;
-    long vid = strtol(dot+1, &end, 10);
-    if (end != dot+1 && *end == '\0' && vid >= 1 && vid <= 4094) {
+    long  vid = strtol(dot + 1, &end, 10);
+    if (end != dot + 1 && *end == '\0' && vid >= 1 && vid <= 4094) {
       iface->vlan_id = (int)vid;
       // explicit vlan-raw-device wins
     }
   }
 
-  for(;;) {
+  for (;;) {
     sub = cnf_directive_read(fd);
     if (!sub) return NULL; // NULL: EOF (cnf_errno 0) or error; end stanza
 
-    if(0) {}
-    else if (!strcasecmp("address", sub->name)) {
+    if (0) {
+    } else if (!strcasecmp("address", sub->name)) {
       if (sub->argc < 1 || sub->argc > 2) {
         cfg_error("`address` expects 1 or 2 args (address + optional netmask)");
         goto fail;
       }
       const char *addr = sub->argv[0];
-      const char *nm = sub->argc > 1 ? sub->argv[1] : NULL;
+      const char *nm   = sub->argc > 1 ? sub->argv[1] : NULL;
       iface_add_addr(iface, addr, nm);
-    }
-    else if (!strcasecmp("netmask", sub->name)) {
+    } else if (!strcasecmp("netmask", sub->name)) {
       if (sub->argc != 1) {
         cfg_error("`netmask` expects 1 arg");
         goto fail;
@@ -247,140 +250,181 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
       while (a->next) a = a->next;
       free(a->netmask);
       a->netmask = strdup(sub->argv[0]);
-    }
-    else if (!strcasecmp("broadcast", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`broadcast` expects 1 arg"); goto fail; }
+    } else if (!strcasecmp("broadcast", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`broadcast` expects 1 arg");
+        goto fail;
+      }
       free(iface->broadcast);
       iface->broadcast = strdup(sub->argv[0]);
-    }
-    else if (!strcasecmp("gateway", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`gateway` expects 1 arg"); goto fail; }
+    } else if (!strcasecmp("gateway", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`gateway` expects 1 arg");
+        goto fail;
+      }
       free(iface->gateway);
       iface->gateway = strdup(sub->argv[0]);
-    }
-    else if (!strcasecmp("mtu", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`mtu` expects 1 arg"); goto fail; }
+    } else if (!strcasecmp("mtu", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`mtu` expects 1 arg");
+        goto fail;
+      }
       iface->mtu = atoi(sub->argv[0]);
-    }
-    else if (!strcasecmp("hwaddress", sub->name) || !strcasecmp("hw-address", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`hwaddress` expects 1 arg"); goto fail; }
+    } else if (!strcasecmp("hwaddress", sub->name) || !strcasecmp("hw-address", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`hwaddress` expects 1 arg");
+        goto fail;
+      }
       free(iface->hwaddress);
       iface->hwaddress = strdup(sub->argv[0]);
-    }
-    else if (!strcasecmp("vlan-raw-device", sub->name) || !strcasecmp("vlan_raw_device", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`vlan-raw-device` expects 1 arg"); goto fail; }
+    } else if (!strcasecmp("vlan-raw-device", sub->name) || !strcasecmp("vlan_raw_device", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`vlan-raw-device` expects 1 arg");
+        goto fail;
+      }
       free(iface->vlan_raw_device);
       iface->vlan_raw_device = strdup(sub->argv[0]);
-    }
-    else if (!strcasecmp("vlan-id", sub->name) || !strcasecmp("vlan_id", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`vlan-id` expects 1 arg"); goto fail; }
+    } else if (!strcasecmp("vlan-id", sub->name) || !strcasecmp("vlan_id", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`vlan-id` expects 1 arg");
+        goto fail;
+      }
       iface->vlan_id = atoi(sub->argv[0]);
-    }
-    else if (!strcasecmp("pre-up", sub->name) || !strcasecmp("pre_up", sub->name)) {
-      if (sub->argc < 1) { cfg_error("`pre-up` expects at least 1 arg"); goto fail; }
+    } else if (!strcasecmp("pre-up", sub->name) || !strcasecmp("pre_up", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`pre-up` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->pre_up);
       iface->pre_up = cmd;
-    }
-    else if (!strcasecmp("post-up", sub->name) || !strcasecmp("post_up", sub->name)) {
-      if (sub->argc < 1) { cfg_error("`post-up` expects at least 1 arg"); goto fail; }
+    } else if (!strcasecmp("post-up", sub->name) || !strcasecmp("post_up", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`post-up` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->post_up);
       iface->post_up = cmd;
-    }
-    else if (!strcasecmp("pre-down", sub->name) || !strcasecmp("pre_down", sub->name)) {
-      if (sub->argc < 1) { cfg_error("`pre-down` expects at least 1 arg"); goto fail; }
+    } else if (!strcasecmp("pre-down", sub->name) || !strcasecmp("pre_down", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`pre-down` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->pre_down);
       iface->pre_down = cmd;
-    }
-    else if (!strcasecmp("post-down", sub->name) || !strcasecmp("post_down", sub->name)) {
-      if (sub->argc < 1) { cfg_error("`post-down` expects at least 1 arg"); goto fail; }
+    } else if (!strcasecmp("post-down", sub->name) || !strcasecmp("post_down", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`post-down` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->post_down);
       iface->post_down = cmd;
-    }
-    else if (!strcasecmp("up", sub->name)) {
+    } else if (!strcasecmp("up", sub->name)) {
       // alias for post-up
-      if (sub->argc < 1) { cfg_error("`up` expects at least 1 arg"); goto fail; }
+      if (sub->argc < 1) {
+        cfg_error("`up` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->post_up);
       iface->post_up = cmd;
-    }
-    else if (!strcasecmp("down", sub->name)) {
-      if (sub->argc < 1) { cfg_error("`down` expects at least 1 arg"); goto fail; }
+    } else if (!strcasecmp("down", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`down` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->pre_down);
       iface->pre_down = cmd;
-    }
-    else if (!strcasecmp("bridge-ports", sub->name) || !strcasecmp("bridge_ports", sub->name)) {
-      if (sub->argc < 1) { cfg_error("`bridge-ports` expects at least 1 arg"); goto fail; }
+    } else if (!strcasecmp("bridge-ports", sub->name) || !strcasecmp("bridge_ports", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`bridge-ports` expects at least 1 arg");
+        goto fail;
+      }
       size_t len = 0;
-      for (int i=0;i<(int)sub->argc;i++) len += strlen(sub->argv[i])+1;
-      char *cmd = calloc(1, len+1);
-      for (int i=0;i<(int)sub->argc;i++) {
+      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+      char *cmd = calloc(1, len + 1);
+      for (int i = 0; i < (int)sub->argc; i++) {
         strcat(cmd, sub->argv[i]);
-        if (i+1 < (int)sub->argc) strcat(cmd, " ");
+        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
       }
       free(iface->bridge_ports);
       iface->bridge_ports = cmd;
-    }
-    else if (!strcasecmp("bridge-stp", sub->name) || !strcasecmp("bridge_stp", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`bridge-stp` expects 1 arg (on/off)"); goto fail; }
+    } else if (!strcasecmp("bridge-stp", sub->name) || !strcasecmp("bridge_stp", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`bridge-stp` expects 1 arg (on/off)");
+        goto fail;
+      }
       free(iface->bridge_stp);
       iface->bridge_stp = strdup(sub->argv[0]);
-    }
-    else if (!strcasecmp("bridge-vlan-aware", sub->name) || !strcasecmp("bridge_vlan_aware", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`bridge-vlan-aware` expects 1 arg (yes/no)"); goto fail; }
-      if (!strcasecmp(sub->argv[0], "yes") || !strcasecmp(sub->argv[0], "on") || !strcasecmp(sub->argv[0], "1")) iface->bridge_vlan_aware = 1;
-      else if (!strcasecmp(sub->argv[0], "no") || !strcasecmp(sub->argv[0], "off") || !strcasecmp(sub->argv[0], "0")) iface->bridge_vlan_aware = 0;
-      else { cfg_error("`bridge-vlan-aware` expects yes/no"); goto fail; }
+    } else if (!strcasecmp("bridge-vlan-aware", sub->name) || !strcasecmp("bridge_vlan_aware", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`bridge-vlan-aware` expects 1 arg (yes/no)");
+        goto fail;
+      }
+      if (!strcasecmp(sub->argv[0], "yes") || !strcasecmp(sub->argv[0], "on") || !strcasecmp(sub->argv[0], "1"))
+        iface->bridge_vlan_aware = 1;
+      else if (!strcasecmp(sub->argv[0], "no") || !strcasecmp(sub->argv[0], "off") || !strcasecmp(sub->argv[0], "0"))
+        iface->bridge_vlan_aware = 0;
+      else {
+        cfg_error("`bridge-vlan-aware` expects yes/no");
+        goto fail;
+      }
     }
     // `vrf <name>`: enslave to existing VRF
     else if (!strcasecmp("vrf", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`vrf` expects 1 arg (vrf device name)"); goto fail; }
+      if (sub->argc != 1) {
+        cfg_error("`vrf` expects 1 arg (vrf device name)");
+        goto fail;
+      }
       free(iface->vrf_master);
       iface->vrf_master = strdup(sub->argv[0]);
     }
     // `vrf-table <id|auto>`: this interface is the VRF device
     else if (!strcasecmp("vrf-table", sub->name) || !strcasecmp("vrf_table", sub->name)) {
-      if (sub->argc != 1) { cfg_error("`vrf-table` expects 1 arg (table id or `auto`)"); goto fail; }
+      if (sub->argc != 1) {
+        cfg_error("`vrf-table` expects 1 arg (table id or `auto`)");
+        goto fail;
+      }
       if (!strcasecmp(sub->argv[0], "auto")) {
         iface->vrf_table = vrf_table_auto(iface->name);
         if (iface->vrf_table < 0) {
@@ -389,7 +433,7 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
         }
       } else {
         char *end = NULL;
-        long v = strtol(sub->argv[0], &end, 10);
+        long  v   = strtol(sub->argv[0], &end, 10);
         if (!end || *end || v <= 0 || v > 2147483647L) {
           cfg_error("`vrf-table` expects a positive table id or `auto`, got `%s`", sub->argv[0]);
           goto fail;
@@ -400,8 +444,7 @@ struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
         }
         iface->vrf_table = (int)v;
       }
-    }
-    else {
+    } else {
       return sub; // unclaimed: registry re-dispatch; no free
     }
     cnf_directive_free(sub);

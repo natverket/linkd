@@ -30,7 +30,7 @@ void iface_configure(const char *ifname) {
 
   if (iface->vlan_id >= 0) {
     const char *raw = iface->vlan_raw_device;
-    char tmp[IF_NAMESIZE];
+    char        tmp[IF_NAMESIZE];
     if (!raw) {
       char *dot = strrchr(iface->name, '.');
       if (dot) {
@@ -38,7 +38,7 @@ void iface_configure(const char *ifname) {
         if (len < sizeof(tmp)) {
           memcpy(tmp, iface->name, len);
           tmp[len] = '\0';
-          raw = tmp;
+          raw      = tmp;
         }
       }
     }
@@ -54,8 +54,7 @@ void iface_configure(const char *ifname) {
   }
 
   if (iface_is_bridge(iface)) {
-    log_info("configure: %s bridge (ports %s)", ifname,
-             iface->bridge_ports ? iface->bridge_ports : "(none)");
+    log_info("configure: %s bridge (ports %s)", ifname, iface->bridge_ports ? iface->bridge_ports : "(none)");
     rtnl_bridge_create(ifname);
     if (iface->bridge_stp) {
       bool on = !strcasecmp(iface->bridge_stp, "on") || !strcasecmp(iface->bridge_stp, "yes");
@@ -66,9 +65,12 @@ void iface_configure(const char *ifname) {
     }
     if (iface->bridge_ports && strcasecmp(iface->bridge_ports, "none") != 0) {
       char *ports = strdup(iface->bridge_ports);
-      char *tok = strtok(ports, " \t");
+      char *tok   = strtok(ports, " \t");
       while (tok) {
-        if (strcasecmp(tok, "none") == 0) { tok = strtok(NULL, " \t"); continue; }
+        if (strcasecmp(tok, "none") == 0) {
+          tok = strtok(NULL, " \t");
+          continue;
+        }
         rtnl_bridge_add_port(ifname, tok);
         rtnl_link_up(tok);
         tok = strtok(NULL, " \t");

@@ -17,12 +17,12 @@ struct iface_addr {
 
 struct linkd_iface {
   char               *name;
-  char               *method;  // static|dhcp|loopback|manual; NULL = static
-  char               *family;  // inet|inet6|NULL
+  char               *method; // static|dhcp|loopback|manual; NULL = static
+  char               *family; // inet|inet6|NULL
   struct iface_addr  *addrs;
   char               *gateway;
   char               *broadcast;
-  int                 mtu;     // 0 = unset
+  int                 mtu; // 0 = unset
   char               *hwaddress;
   char               *vlan_raw_device;
   int                 vlan_id; // -1 = unset, 1..4094
@@ -30,13 +30,13 @@ struct linkd_iface {
   char               *post_up;
   char               *pre_down;
   char               *post_down;
-  char               *bridge_ports; // space-separated
-  char               *bridge_stp; // "on"/"off"
+  char               *bridge_ports;      // space-separated
+  char               *bridge_stp;        // "on"/"off"
   int                 bridge_vlan_aware; // -1 unset, 0 no, 1 yes
-  int                 vrf_table;  // -1 unset; else iface is the VRF device
-  char               *vrf_master; // named VRF this iface joins
-  int                 auto_flag;  // `auto|allow-auto|allow-hotplug`
-  struct linkd_iface  *next;
+  int                 vrf_table;         // -1 unset; else iface is the VRF device
+  char               *vrf_master;        // named VRF this iface joins
+  int                 auto_flag;         // `auto|allow-auto|allow-hotplug`
+  struct linkd_iface *next;
 };
 
 bool iface_is_bridge(const struct linkd_iface *ifc);
@@ -45,14 +45,12 @@ bool iface_method_is(const struct linkd_iface *ifc, const char *method);
 
 void ifaces_register(void);
 
-struct cnf_directive * cfg_parse_auto(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse);
-struct cnf_directive * cfg_parse_iface(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse);
+struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
+struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 
-struct linkd_iface * ifaces_list(void);
-struct linkd_iface * ifaces_find(const char *name);
-void ifaces_free(void);
-void ifaces_set_auto(const char *name, int flag);
+struct linkd_iface *ifaces_list(void);
+struct linkd_iface *ifaces_find(const char *name);
+void                ifaces_free(void);
+void                ifaces_set_auto(const char *name, int flag);
 
 #endif // __LINKD_CONFIG_IFACES_H__

@@ -30,6 +30,10 @@ targets:
 clean:
 	rm -rf build
 
+.PHONY: format
+format:
+	$(FIND) src -type f \( -name '*.c' -o -name '*.h' \) -exec clang-format -i -style=file {} +
+
 # Never let the catch-all try to rebuild the makefiles themselves
 Makefile: ;
 src: ;

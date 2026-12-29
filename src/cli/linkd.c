@@ -35,14 +35,14 @@ static const char *const usage[] = {
   NULL,
 };
 
-#define STACK_MIRROR  (136 * 1024)
-#define STACK_CONTROL (8 * 1024)
-#define STACK_CONN    (176 * 1024)
-#define STACK_DHCP    (8 * 1024)
-#define STACK_SIGNAL  (8 * 1024)
+#define STACK_MIRROR   (136 * 1024)
+#define STACK_CONTROL  (8 * 1024)
+#define STACK_CONN     (176 * 1024)
+#define STACK_DHCP     (8 * 1024)
+#define STACK_SIGNAL   (8 * 1024)
 
-#define MIRROR_WAIT_MS    30000
-#define CONN_TASKS_MAX    64
+#define MIRROR_WAIT_MS 30000
+#define CONN_TASKS_MAX 64
 
 struct conn_slot {
   sched_task_t *task;
@@ -50,17 +50,17 @@ struct conn_slot {
 };
 
 static struct {
-  int   nl_fd;
-  int   resync_interval;
-  int   sig_pipe[2];
-  int   ctl_ok;
-  int   fatal;
+  int                   nl_fd;
+  int                   resync_interval;
+  int                   sig_pipe[2];
+  int                   ctl_ok;
+  int                   fatal;
   volatile sig_atomic_t stop;
-  sched_task_t *mirror;
-  sched_task_t *control;
-  sched_task_t *dhcp;
-  sched_task_t *signal;
-  struct conn_slot conns[CONN_TASKS_MAX];
+  sched_task_t         *mirror;
+  sched_task_t         *control;
+  sched_task_t         *dhcp;
+  sched_task_t         *signal;
+  struct conn_slot      conns[CONN_TASKS_MAX];
 } dm;
 
 static FILE *log_file;
@@ -85,9 +85,10 @@ static void logfile_reopen(void) {
 }
 
 static void signal_handler(int sig) {
-  int saved = errno;
-  char c = (char)sig;
-  if (write(dm.sig_pipe[1], &c, 1) < 0) {}
+  int  saved = errno;
+  char c     = (char)sig;
+  if (write(dm.sig_pipe[1], &c, 1) < 0) {
+  }
   errno = saved;
 }
 
@@ -103,12 +104,12 @@ static void daemon_stop(void) {
   for (i = 0; i < CONN_TASKS_MAX; i++) {
     sched_remove(dm.conns[i].task);
     dm.conns[i].task = NULL;
-    dm.conns[i].fd = -1;
+    dm.conns[i].fd   = -1;
   }
 }
 
 static int ready_publish(const char *path) {
-  char tmp[1024];
+  char  tmp[1024];
   FILE *fd;
 
   if (!path || !*path) return 0;
@@ -138,7 +139,7 @@ static long elapsed_ms(const struct timespec *a, const struct timespec *b) {
 }
 
 static void task_mirror(void *udata) {
-  int fd = dm.nl_fd;
+  int             fd = dm.nl_fd;
   struct timespec last_resync;
 
   (void)udata;
@@ -146,9 +147,9 @@ static void task_mirror(void *udata) {
 
   while (!dm.stop) {
     struct timespec now;
-    struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-    long wait_ms = MIRROR_WAIT_MS;
-    int n, r;
+    struct pollfd   pfd     = {.fd = fd, .events = POLLIN, .revents = 0};
+    long            wait_ms = MIRROR_WAIT_MS;
+    int             n, r;
 
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (dm.resync_interval > 0) {
@@ -182,13 +183,13 @@ static void task_conn(void *udata) {
   struct conn_slot *s = udata;
   ctl_serve(s->fd);
   s->task = NULL;
-  s->fd = -1;
+  s->fd   = -1;
 }
 
 static void conn_spawn(int fd) {
   struct sched_opts opts;
-  sched_task_t *t;
-  int i;
+  sched_task_t     *t;
+  int               i;
 
   for (i = 0; i < CONN_TASKS_MAX; i++) {
     if (!dm.conns[i].task) break;
@@ -199,22 +200,22 @@ static void conn_spawn(int fd) {
     return;
   }
   opts.stack_size = STACK_CONN;
-  opts.udata = &dm.conns[i];
-  t = sched_create(task_conn, &opts);
+  opts.udata      = &dm.conns[i];
+  t               = sched_create(task_conn, &opts);
   if (!t) {
     log_error("ctl: task spawn failed");
     close(fd);
     return;
   }
   dm.conns[i].task = t;
-  dm.conns[i].fd = fd;
+  dm.conns[i].fd   = fd;
 }
 
 static void task_control(void *udata) {
   (void)udata;
   while (!dm.stop) {
-    struct pollfd pfd = { .fd = ctl_listener_fd(), .events = POLLIN, .revents = 0 };
-    int fd;
+    struct pollfd pfd = {.fd = ctl_listener_fd(), .events = POLLIN, .revents = 0};
+    int           fd;
     if (sched_fd_set_await(&pfd, 1, -1) <= 0) break;
     if (!(pfd.revents & POLLIN)) continue;
     if (dm.stop) break;
@@ -237,19 +238,21 @@ static void task_signal(void *udata) {
     char c;
     if (sched_fd_await(dm.sig_pipe[0], POLLIN) != 0) break;
     while (read(dm.sig_pipe[0], &c, 1) == 1) {
-      if (c == SIGHUP) logfile_reopen();
-      else daemon_stop();
+      if (c == SIGHUP)
+        logfile_reopen();
+      else
+        daemon_stop();
     }
   }
 }
 
 static sched_task_t *task_spawn(sched_task_fn fn, void *udata, size_t stack, const char *name) {
   struct sched_opts opts;
-  sched_task_t *t;
+  sched_task_t     *t;
 
   opts.stack_size = stack;
-  opts.udata = udata;
-  t = sched_create(fn, &opts);
+  opts.udata      = udata;
+  t               = sched_create(fn, &opts);
   if (!t) {
     log_error("sched: %s task spawn failed", name);
     return NULL;
@@ -258,21 +261,45 @@ static sched_task_t *task_spawn(sched_task_fn fn, void *udata, size_t stack, con
 }
 
 static int main_linkd(int argc, const char **argv) {
-  char *config_path = NULL;
+  char       *config_path        = NULL;
   static char loglevel_default[] = "info";
-  static char ready_default[] = "";
-  char *loglevel = loglevel_default;
-  char *logfile_path = NULL;
-  char *ready_file = ready_default;
-  int nl_fd;
+  static char ready_default[]    = "";
+  char       *loglevel           = loglevel_default;
+  char       *logfile_path       = NULL;
+  char       *ready_file         = ready_default;
+  int         nl_fd;
 
   struct argparse_option options[] = {
     OPT_HELP(),
     OPT_STRING('c', "config", &config_path, "Configuration file (default: " LINKD_CONFIG_PATH ")", NULL, 0, 0),
-    OPT_STRING('v', "verbosity", &loglevel, "log verbosity: fatal,error,warn,info,debug,trace (default: info)", NULL, 0, 0),
+    OPT_STRING(
+      'v',
+      "verbosity",
+      &loglevel,
+      "log verbosity: fatal,error,warn,info,debug,trace (default: info)",
+      NULL,
+      0,
+      0
+    ),
     OPT_STRING(0, "log", &logfile_path, "also write log to file (SIGHUP reopens for logrotate)", NULL, 0, 0),
-    OPT_INTEGER(0, "resync-interval", &dm.resync_interval, "seconds between full resyncs (0 disables timer)", NULL, 0, 0),
-    OPT_STRING(0, "ready-file", &ready_file, "readiness file to publish after initial resync (empty disables)", NULL, 0, 0),
+    OPT_INTEGER(
+      0,
+      "resync-interval",
+      &dm.resync_interval,
+      "seconds between full resyncs (0 disables timer)",
+      NULL,
+      0,
+      0
+    ),
+    OPT_STRING(
+      0,
+      "ready-file",
+      &ready_file,
+      "readiness file to publish after initial resync (empty disables)",
+      NULL,
+      0,
+      0
+    ),
     OPT_END(),
   };
 
@@ -282,10 +309,11 @@ static int main_linkd(int argc, const char **argv) {
   struct argparse argparse;
 
   argparse_init(&argparse, options, usage, 0);
-  argparse_describe(&argparse, NULL,
-      "\n"
-      __NAME " programs the interface layer from /etc/network/interfaces.\n"
-      "Built for target " __TARGET ".\n"
+  argparse_describe(
+    &argparse,
+    NULL,
+    "\n" __NAME " programs the interface layer from /etc/network/interfaces.\n"
+    "Built for target " __TARGET ".\n"
   );
   argc = argparse_parse(&argparse, argc, argv);
 
@@ -354,7 +382,13 @@ static int main_linkd(int argc, const char **argv) {
     for (struct linkd_iface *c = ifaces_list(); c; c = c->next) n++;
     log_info("main: loaded %d interfaces", n);
     for (struct linkd_iface *c = ifaces_list(); c; c = c->next) {
-      log_info("main: iface %s method %s auto %d addrs %s", c->name, c->method ? c->method : "(null)", c->auto_flag, c->addrs ? c->addrs->address : "(none)");
+      log_info(
+        "main: iface %s method %s auto %d addrs %s",
+        c->name,
+        c->method ? c->method : "(null)",
+        c->auto_flag,
+        c->addrs ? c->addrs->address : "(none)"
+      );
     }
   }
 
@@ -395,10 +429,10 @@ static int main_linkd(int argc, const char **argv) {
   }
 
   sched_init();
-  dm.nl_fd = nl_fd;
+  dm.nl_fd  = nl_fd;
   dm.mirror = task_spawn(task_mirror, NULL, STACK_MIRROR, "mirror");
   if (dm.ctl_ok) dm.control = task_spawn(task_control, NULL, STACK_CONTROL, "control");
-  dm.dhcp = task_spawn(task_dhcp, NULL, STACK_DHCP, "dhcp");
+  dm.dhcp   = task_spawn(task_dhcp, NULL, STACK_DHCP, "dhcp");
   dm.signal = task_spawn(task_signal, NULL, STACK_SIGNAL, "signal");
   if (!dm.mirror || (dm.ctl_ok && !dm.control) || !dm.dhcp || !dm.signal) {
     dm.fatal = 1;
@@ -421,8 +455,7 @@ static int main_linkd(int argc, const char **argv) {
   return dm.fatal ? 1 : 0;
 }
 
-__attribute__((constructor))
-static void register_linkd(void) {
+__attribute__((constructor)) static void register_linkd(void) {
   cli_register("linkd", main_linkd);
 }
 

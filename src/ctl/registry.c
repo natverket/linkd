@@ -12,13 +12,13 @@
 #define CTL_MAX_METHODS 32
 
 static const struct ctl_method *m_tab[CTL_MAX_METHODS];
-static int m_count = 0;
+static int                      m_count = 0;
 
 static int schema_ok(const char *text) {
-  JSON_Value *v = text ? json_parse_string(text) : NULL;
-  JSON_Object *o = v ? json_value_get_object(v) : NULL;
-  const char *type = o ? json_object_get_string(o, "type") : NULL;
-  int ok = type && !strcmp(type, "object");
+  JSON_Value  *v    = text ? json_parse_string(text) : NULL;
+  JSON_Object *o    = v ? json_value_get_object(v) : NULL;
+  const char  *type = o ? json_object_get_string(o, "type") : NULL;
+  int          ok   = type && !strcmp(type, "object");
 
   json_value_free(v);
   return ok;

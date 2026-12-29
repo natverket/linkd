@@ -21,7 +21,7 @@ static int count_ifaces(void) {
 // configure/teardown tolerate already-applied state.
 static JSON_Value *h_reload(const JSON_Value *params, int *err_code, const char **err_msg) {
   const struct linkd_daemon_cfg *dcfg;
-  const char *config_path = ctl_config_path();
+  const char                    *config_path = ctl_config_path();
 
   (void)params;
   log_info("ctl: reload start, old list has %d", count_ifaces());
@@ -31,14 +31,14 @@ static JSON_Value *h_reload(const JSON_Value *params, int *err_code, const char 
   if (daemon_cfg_load(config_path) != CFG_RET_OK) {
     log_error("ctl: reload: failed to reload daemon configuration");
     *err_code = -32000;
-    *err_msg = "daemon configuration error";
+    *err_msg  = "daemon configuration error";
     return NULL;
   }
   dcfg = daemon_cfg();
   if (load_namespace("interfaces", dcfg->iface, dcfg->iface_n) < 0) {
     log_error("ctl: reload: failed to reload interface configuration");
     *err_code = -32000;
-    *err_msg = "interface configuration error";
+    *err_msg  = "interface configuration error";
     return NULL;
   }
 
@@ -52,11 +52,10 @@ static const struct ctl_method method_reload = {
   "Reload configuration",
   "Re-read all configuration and reconfigure every interface toward it.",
   "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false,"
-    "\"description\":\"No arguments.\"}",
+  "\"description\":\"No arguments.\"}",
   h_reload,
 };
 
-__attribute__((constructor))
-static void register_reload(void) {
+__attribute__((constructor)) static void register_reload(void) {
   ctl_register(&method_reload);
 }

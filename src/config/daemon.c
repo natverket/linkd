@@ -12,7 +12,7 @@
 #include "util/config.h"
 
 static struct linkd_daemon_cfg cfg;
-static int cfg_defaults_applied = 0;
+static int                     cfg_defaults_applied = 0;
 
 // ---------------------------------------------------------------------------
 // string-list helpers
@@ -20,7 +20,7 @@ static int cfg_defaults_applied = 0;
 static int list_append(char ***list, size_t *n, const char *val) {
   char **grown = realloc(*list, sizeof(char *) * (*n + 1));
   if (!grown) return -1;
-  *list = grown;
+  *list       = grown;
   (*list)[*n] = strdup(val);
   if (!(*list)[*n]) return -1;
   (*n)++;
@@ -31,7 +31,7 @@ static void list_free(char ***list, size_t *n) {
   for (size_t i = 0; i < *n; i++) free((*list)[i]);
   free(*list);
   *list = NULL;
-  *n = 0;
+  *n    = 0;
 }
 
 // Replace rather than append: a later config_iface overrides, not merges.
@@ -54,18 +54,20 @@ static struct cnf_directive *take_list(struct cnf_directive *dir, char ***list, 
 // ---------------------------------------------------------------------------
 // directives
 
-static struct cnf_directive *h_config_iface(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse) {
-  (void)fd; (void)udata_reg; (void)udata_parse;
+static struct cnf_directive *h_config_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)udata_reg;
+  (void)udata_parse;
   return take_list(dir, &cfg.iface, &cfg.iface_n);
 }
 
 // Not split on whitespace here: cnfparse already tokenised, so `dhcp_client
 // udhcpc -f -i {{interface}}` arrives as four argv elements and no shell is
 // ever involved in reassembling them.
-static struct cnf_directive *h_dhcp_client(FILE *fd, struct cnf_directive *dir,
-    void *udata_reg, void *udata_parse) {
-  (void)fd; (void)udata_reg; (void)udata_parse;
+static struct cnf_directive *h_dhcp_client(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)udata_reg;
+  (void)udata_parse;
   return take_list(dir, &cfg.dhcp_client, &cfg.dhcp_client_n);
 }
 
@@ -74,7 +76,7 @@ static struct cnf_directive *h_dhcp_client(FILE *fd, struct cnf_directive *dir,
 void daemon_cfg_register(void) {
   struct cfg_ns *ns = cfg_ns_get("linkd");
   cfg_register_directive(ns, "config_iface", h_config_iface);
-  cfg_register_directive(ns, "dhcp_client",  h_dhcp_client);
+  cfg_register_directive(ns, "dhcp_client", h_dhcp_client);
 }
 
 // Per-field, so a config setting only `dhcp_client` still gets working paths.
@@ -152,7 +154,7 @@ int load_namespace(const char *ns_name, char **patterns, size_t n) {
   char *p = stub + sprintf(stub, "source");
   for (size_t i = 0; i < n; i++) p += sprintf(p, " %s", patterns[i]);
   *p++ = '\n';
-  *p = '\0';
+  *p   = '\0';
 
   FILE *fd = fmemopen(stub, strlen(stub), "r");
   if (!fd) {
@@ -179,7 +181,7 @@ const struct linkd_daemon_cfg *daemon_cfg(void) {
 }
 
 void daemon_cfg_free(void) {
-  list_free(&cfg.iface,  &cfg.iface_n);
+  list_free(&cfg.iface, &cfg.iface_n);
   list_free(&cfg.dhcp_client, &cfg.dhcp_client_n);
   cfg_defaults_applied = 0;
 }
