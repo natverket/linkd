@@ -74,6 +74,11 @@ int main(int argc, char **argv) {
     if (rc == 0) { fprintf(stderr, "expected parse failure\n"); return 1; }
     return 0;
   }
+  /* ok mode: exit 0 iff parse succeeded, no model checks */
+  if (!strcmp(mode, "ok")) {
+    if (rc != 0) { fprintf(stderr, "expected parse success\n"); return 1; }
+    return 0;
+  }
   if (rc != 0) { fprintf(stderr, "cfg_parse rc=%d\n", rc); return 1; }
 
   /* sd mode: source-directory -> run-parts filter */
@@ -162,5 +167,43 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/unknown" "${CFGDIR}" fail 2> "${TMPDIR}/u
   echo "FAIL: unknown directive did not fail cleanly" >&2; exit 1
 fi
 assert_file_contains "${TMPDIR}/unknown.err" "Unknown directive: bogus-directive" "unknown directive message"
+
+# --- input-validation regressions on the source handlers ---
+# empty arg: source-directory used to underflow strlen(arg)-1
+cat > "${CFGDIR}/sd-empty" <<'EOF'
+source-directory ""
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/sd-empty" "${CFGDIR}" fail 2> "${TMPDIR}/sd-empty.err"; then
+  echo "FAIL: empty source-directory arg did not fail cleanly" >&2; exit 1
+fi
+assert_file_contains "${TMPDIR}/sd-empty.err" "argument is empty" "empty source-directory arg rejected"
+
+# zero-arg bare source: globbuf must not be walked uninitialised
+cat > "${CFGDIR}/src-zeroarg" <<'EOF'
+source
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/src-zeroarg" "${CFGDIR}" fail 2> "${TMPDIR}/src-zeroarg.err"; then
+  echo "FAIL: zero-arg source did not fail cleanly" >&2; exit 1
+fi
+assert_file_contains "${TMPDIR}/src-zeroarg.err" "requires an argument" "zero-arg source rejected"
+
+# failing first glob under GLOB_ERR (missing directory -> GLOB_ABORTED):
+# globbuf from the failed call must not feed the match loop
+cat > "${CFGDIR}/src-globerr" <<'EOF'
+source nowhere-at-all/*
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/src-globerr" "${CFGDIR}" fail 2> "${TMPDIR}/src-globerr.err"; then
+  echo "FAIL: GLOB_ERR-aborted source did not fail cleanly" >&2; exit 1
+fi
+assert_file_contains "${TMPDIR}/src-globerr.err" "globbing" "GLOB_ERR abort surfaces a named failure"
+
+# pattern matching nothing stays permitted (GLOB_NOMATCH, not an error)
+cat > "${CFGDIR}/src-nomatch" <<'EOF'
+source no-such-prefix-*.cnf
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/src-nomatch" "${CFGDIR}" ok; then
+  echo "FAIL: no-match source pattern must parse clean" >&2; exit 1
+fi
+echo "PASS: no-match source pattern still permitted"
 
 echo "==> test_parse done"

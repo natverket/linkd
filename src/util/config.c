@@ -113,9 +113,18 @@ static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *d
   int runparts = (int)(uintptr_t)udata_reg;
   glob_t globbuf;
   int globflags;
+  int globrc;
   int i;
 
   (void)fd;
+
+  // zeroed: gl_pathc must be defined even when the first glob() fails
+  memset(&globbuf, 0, sizeof(globbuf));
+
+  if (dir->argc == 0) {
+    cfg_error("`%s` requires an argument", dir->name);
+    return NULL;
+  }
 
   if (runparts && dir->argc != 1) {
     cfg_error("`source-directory` directive accepts only 1 argument");
@@ -127,6 +136,12 @@ static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *d
     const char *arg = dir->argv[i];
     const char *suffix = "";
     char *strtmp;
+    if (!arg[0]) {
+      // guards arg[strlen(arg)-1] below
+      cfg_error("`%s` argument is empty", dir->name);
+      globfree(&globbuf);
+      return NULL;
+    }
     if (runparts)
       suffix = (arg[strlen(arg)-1] == '/') ? "*" : "/*";
     if (arg[0] == '/') {
@@ -141,8 +156,14 @@ static struct cnf_directive *cfg_handle_source(FILE *fd, struct cnf_directive *d
       strtmp = malloc(strlen(arg) + strlen(suffix) + 1);
       sprintf(strtmp, "%s%s", arg, suffix);
     }
-    glob(strtmp, globflags, NULL, &globbuf);
+    globrc = glob(strtmp, globflags, NULL, &globbuf);
     free(strtmp);
+    // GLOB_NOMATCH: permitted empty pattern; other failures abort
+    if (globrc != 0 && globrc != GLOB_NOMATCH) {
+      cfg_error("`%s` globbing `%s` failed", dir->name, arg);
+      globfree(&globbuf);
+      return NULL;
+    }
     globflags = GLOB_ERR | GLOB_APPEND;
   }
 
