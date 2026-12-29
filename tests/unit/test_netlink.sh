@@ -1,29 +1,21 @@
 #!/bin/sh
-# Regression guards for the three defects that made the integration suite flaky.
-#
-# Every check here greps the source tree, which means a check can stop finding
-# anything for two very different reasons: the code is correct, or the file
-# moved. Only the first should pass, so each grep is preceded by an explicit
-# existence assertion. Without that, this whole file degrades into a silent
-# pass the moment the layout changes -- which is exactly what would have
-# happened when these tests moved into their own repo.
+# Regression guards: grep-based source checks. Each grep is preceded by an
+# existence assertion, so a moved file fails loudly instead of passing.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "${HERE}/../.." && pwd)
 . "${HERE}/../helpers.sh"
 
-echo "==> test_netlink: no ip shell-out, blocking accept, client half-close"
+echo "==> test_netlink: no ip shell-out, control socket shape, client half-close"
 
 SRC="${ROOT}/src"
 assert_path_exists "${SRC}" "source tree present"
 
 # --- 1. linkd must never shell out to `ip` --------------------------------
-# All link/addr/route/vlan/bridge/VRF work goes through src/netlink/rtnl.c. A
-# system("ip ...") reintroduces both the PATH dependency and the asynchronous
-# behaviour that made tests need sleeps.
+# All kernel work goes through src/netlink/rtnl.c; a system("ip ...") adds a
+# PATH dependency and async behavior.
 #
-# Strip the grep file:line: prefix before deciding whether a hit is a comment,
-# otherwise every match looks like code and the check cries wolf.
+# Strip the file:line prefix so comments do not count as hits.
 code_hits() {
   grep -rn "$1" "${SRC}" 2>/dev/null \
     | sed 's/^[^:]*:[0-9]*://' \
@@ -46,49 +38,52 @@ if [ -n "$(code_hits '/sbin/ip')" ]; then
 fi
 echo "PASS: no /sbin/ip reference in linkd sources"
 
-# Prove the grep above is actually looking at real code. If rtnl.c ever stops
-# containing netlink sends, the two checks above are meaningless.
+# rtnl.c must exist for guard 1 to mean anything.
 assert_path_exists "${SRC}/netlink/rtnl.c" "rtnl.c present (the netlink path exists)"
 
-# --- 2. accepted connections must be non-blocking -------------------------
-# This is the inverse of what it once asserted. Under the line protocol the
-# server read a connection to EOF with stdio, so a non-blocking fd returned
-# EAGAIN, stdio reported EOF, and the reply came back empty.
-#
-# RESP is length-prefixed, so a partial read is detectable rather than
-# indistinguishable from end-of-input: resp_read_buf reports "incomplete" and
-# the connection waits for more data. Blocking accepts would now let one
-# client stall netlink for the whole daemon.
-IPC="${SRC}/ipc.c"
-assert_path_exists "${IPC}" "ipc.c present"
-if ! grep -q 'accept4(.*SOCK_NONBLOCK' "${IPC}"; then
-  echo "FAIL: accepted connections are blocking; one slow client stalls netlink" >&2
-  exit 1
-fi
-echo "PASS: accepted connections are non-blocking"
+# --- 2. control socket: non-blocking listener, blocking accepted fd ---------
+# The listener must be SOCK_NONBLOCK so poll() can wait on it. The accepted
+# fd must stay blocking: the JSON-RPC reader uses fgets, and a non-blocking fd
+# turns an EAGAIN into a spurious EOF that drops a partial line.
 
-# Non-blocking is only correct with incremental parsing behind it.
-if ! grep -q 'resp_read_buf' "${IPC}"; then
-  echo "FAIL: no resp_read_buf; non-blocking reads need incremental parsing" >&2
-  exit 1
-fi
-echo "PASS: reads are buffered through resp_read_buf"
+CTL="${SRC}/ctl.c"
+assert_path_exists "${CTL}" "ctl.c present"
 
-# Partial writes must be buffered too, or a slow reader stalls the daemon
-# just as effectively as a slow writer would.
-if ! grep -q 'POLLOUT' "${IPC}"; then
-  echo "FAIL: no POLLOUT handling; a slow reader would block the daemon" >&2
+if ! grep -q 'SOCK_NONBLOCK' "${CTL}"; then
+  echo "FAIL: ctl listener is not SOCK_NONBLOCK; poll could block the loop" >&2
   exit 1
 fi
-echo "PASS: writes are buffered and drained on POLLOUT"
+echo "PASS: control listener is non-blocking"
 
-# --- 3. one client must not be able to wedge the daemon -------------------
-# The old server serviced a single connection per poll wakeup, synchronously.
-if grep -q 'IPC_MAX_CONNS' "${SRC}/ipc.h"; then
-  echo "PASS: server keeps a bounded connection table"
-else
-  echo "FAIL: no connection limit; an unbounded fd table is a DoS" >&2
+if grep -q 'accept4(.*SOCK_NONBLOCK' "${CTL}"; then
+  echo "FAIL: accepted fd is non-blocking; fgets would see EOF mid-line" >&2
   exit 1
 fi
+echo "PASS: accepted connection is blocking"
+
+# --- 3. clients half-close so the reader sees end of request ----------------
+CLIENT="${SRC}/cli/client.c"
+assert_path_exists "${CLIENT}" "client.c present"
+
+if ! grep -q 'shutdown(.*SHUT_WR' "${CLIENT}"; then
+  echo "FAIL: client does not half-close; the reader waits for a timeout" >&2
+  exit 1
+fi
+echo "PASS: clients half-close after writing the request"
+
+# --- 4. method dispatch is registry-driven, not a switch --------------------
+# A method must be removable by deleting its file alone, so no central switch
+# lists method names in ctl.c.
+if grep -q 'switch (method)' "${CTL}" || grep -q 'strcmp(method,' "${CTL}"; then
+  echo "FAIL: ctl.c has a central method dispatch; methods are not deletable" >&2
+  exit 1
+fi
+if ! grep -q 'ctl_lookup' "${CTL}"; then
+  echo "FAIL: ctl.c does not dispatch through the registry" >&2
+  exit 1
+fi
+assert_path_exists "${SRC}/ctl/registry.c" "ctl registry present"
+assert_path_exists "${SRC}/ctl/reload.c" "reload method present"
+echo "PASS: methods dispatch through ctl/registry, not a switch in ctl.c"
 
 echo "==> test_netlink done"

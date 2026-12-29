@@ -17,15 +17,10 @@ extern "C" {
 #include "rxi/log.h"
 
 #include "config/daemon.h"
-#include "config/ports.h"
 #include "config/ifaces.h"
-#include "dataplane.h"
-#include "dataplane/plugin.h"
+#include "ctl.h"
 #include "dhcp.h"
-#include "ipc.h"
 #include "netlink/netlink.h"
-#include "netlink/rtnl.h"
-#include "util/config.h"
 #include "cli/registry.h"
 
 static const char *const usage[] = {
@@ -66,133 +61,7 @@ static void stop_handler(int sig) {
   nl_request_stop();
 }
 
-static int apply_ports(void) {
-  struct linkd_port *cur;
-  struct dp_port     port;
-
-  for ( cur = ports_list() ; cur ; cur = cur->next ) {
-    memset(&port, 0, sizeof(port));
-    port.name    = cur->name;
-    port.speed   = cur->speed;
-    port.fec     = cur->fec;
-    port.autoneg = cur->autoneg;
-
-    if (dp_port_apply(&port) != DP_RET_OK) {
-      log_warn("%s: failed to apply port configuration", cur->name);
-    }
-  }
-
-  return 0;
-}
-
-// Applies the already-parsed in-memory config (ifaces_list()); nothing here
-// reads the filesystem. Two ordered phases, because interfaces depend on each
-// other: a member cannot join a VRF that does not exist yet, and members are
-// routinely declared first -- the production Cumulus config we captured has
-// `iface eth0` carrying `vrf mgmt` above the `iface mgmt` stanza that defines
-// it. Bridges need no such phase: membership is declared on the bridge
-// (`bridge-ports`), not on the member.
-static int apply_interfaces(void) {
-  struct linkd_iface *cur;
-
-  // Phase 1: bring every VRF device into existence.
-  for (cur = ifaces_list(); cur; cur = cur->next) {
-    if (!cur->auto_flag) continue;
-    if (!iface_is_vrf(cur)) continue;
-    log_info("apply_interfaces: vrf %s table %d", cur->name, cur->vrf_table);
-    rtnl_vrf_create(cur->name, (uint32_t)cur->vrf_table);
-    rtnl_link_up(cur->name);
-  }
-
-  // Phase 2: apply every interface, VRF devices included (create is
-  // idempotent -- rtnl_vrf_create returns early when the device exists).
-  for (cur = ifaces_list(); cur; cur = cur->next) {
-    if (!cur->auto_flag) continue;
-    if (cur->pre_up) {
-      log_info("apply_interfaces: pre-up %s: %s", cur->name, cur->pre_up);
-      if (system(cur->pre_up) != 0) {
-        log_warn("pre-up for %s failed", cur->name);
-        continue;
-      }
-    }
-    if (cur->vlan_id >= 0) {
-      const char *raw = cur->vlan_raw_device;
-      char tmp[IF_NAMESIZE];
-      if (!raw) {
-        char *dot = strrchr(cur->name, '.');
-        if (dot) {
-          size_t len = dot - cur->name;
-          if (len < sizeof(tmp)) {
-            memcpy(tmp, cur->name, len);
-            tmp[len] = '\0';
-            raw = tmp;
-          }
-        }
-      }
-      if (raw) {
-        log_info("apply_interfaces: vlan %s id %d on %s", cur->name, cur->vlan_id, raw);
-        rtnl_vlan_create(cur->name, raw, cur->vlan_id);
-      }
-    }
-    if (iface_is_bridge(cur)) {
-      log_info("apply_interfaces: bridge %s ports %s", cur->name, cur->bridge_ports ? cur->bridge_ports : "(none)");
-      rtnl_bridge_create(cur->name);
-      if (cur->bridge_stp) {
-        bool on = !strcasecmp(cur->bridge_stp, "on") || !strcasecmp(cur->bridge_stp, "yes");
-        rtnl_bridge_set_stp(cur->name, on);
-      }
-      if (cur->bridge_vlan_aware >= 0) rtnl_bridge_set_vlan_aware(cur->name, cur->bridge_vlan_aware);
-      if (cur->bridge_ports && strcasecmp(cur->bridge_ports, "none") != 0) {
-        char *ports = strdup(cur->bridge_ports);
-        char *tok = strtok(ports, " \t");
-        while (tok) {
-          if (strcasecmp(tok, "none") == 0) { tok = strtok(NULL, " \t"); continue; }
-          rtnl_bridge_add_port(cur->name, tok);
-          rtnl_link_up(tok);
-          tok = strtok(NULL, " \t");
-        }
-        free(ports);
-      }
-    }
-    // Enslave to a VRF before bringing the link up and assigning addresses:
-    // moving an interface into a VRF flushes its addresses, so doing it after
-    // would silently discard everything we just configured.
-    if (cur->vrf_master) {
-      rtnl_vrf_add_port(cur->vrf_master, cur->name);
-    }
-    log_info("apply_interfaces: link up %s", cur->name);
-    rtnl_link_up(cur->name);
-    if (iface_method_is(cur, "dhcp")) {
-      if (dhcp_start(cur->name) != 0) log_error("apply_interfaces: dhcp failed for %s", cur->name);
-    }
-    // `manual` means the link only; addresses stay the operator's business.
-    if (!iface_method_is(cur, "manual")) {
-      for (struct iface_addr *a = cur->addrs; a; a = a->next) {
-        log_info("apply_interfaces: addr %s dev %s", a->address, cur->name);
-        rtnl_addr_add(cur->name, a->address, a->netmask);
-      }
-    }
-    if (cur->gateway) {
-      log_info("apply_interfaces: gateway %s via %s", cur->gateway, cur->name);
-      rtnl_route_add_default(cur->gateway, cur->name);
-    }
-    if (cur->mtu) {
-      log_info("apply_interfaces: mtu %d dev %s", cur->mtu, cur->name);
-      rtnl_link_set_mtu(cur->name, cur->mtu);
-    }
-    if (cur->hwaddress) {
-      log_info("apply_interfaces: hwaddress %s dev %s", cur->hwaddress, cur->name);
-      rtnl_link_set_hwaddr(cur->name, cur->hwaddress);
-    }
-    if (cur->post_up) {
-      log_info("apply_interfaces: post-up %s: %s", cur->name, cur->post_up);
-      system(cur->post_up);
-    }
-  }
-  return 0;
-}
-
-// Atomic publish: write tmp + rename so frr never observes a half file.
+// Atomic publish: tmp + rename, no half file observed.
 static int ready_publish(const char *path) {
   char tmp[1024];
   FILE *fd;
@@ -219,13 +88,13 @@ static void ready_remove(const char *path) {
   unlink(path);
 }
 
-int main_linkd(int argc, char **argv) {
-  // Cast for argparse which wants const char**
-  const char **c_argv = (const char **)argv;
+static int main_linkd(int argc, const char **argv) {
   char *config_path = NULL;
-  char *loglevel = "info";
+  static char loglevel_default[] = "info";
+  static char ready_default[] = "";
+  char *loglevel = loglevel_default;
   char *logfile_path = NULL;
-  char *ready_file = "";
+  char *ready_file = ready_default;
   int   resync_interval = 60;
   int   nl_fd = -1;
   int   rc = 0;
@@ -242,17 +111,17 @@ int main_linkd(int argc, char **argv) {
 
   // Initialize components
   daemon_cfg_register();
-  ports_register();
   ifaces_register();
 
   struct argparse argparse;
+
   argparse_init(&argparse, options, usage, 0);
   argparse_describe(&argparse, NULL,
       "\n"
-      __NAME " programs the forwarding plane from the kernel's routing state.\n"
+      __NAME " programs the interface layer from /etc/network/interfaces.\n"
       "Built for target " __TARGET ".\n"
   );
-  argc = argparse_parse(&argparse, argc, c_argv);
+  argc = argparse_parse(&argparse, argc, argv);
 
   int level = LOG_INFO;
   if (0) {
@@ -307,9 +176,6 @@ int main_linkd(int argc, char **argv) {
   }
   const struct linkd_daemon_cfg *dcfg = daemon_cfg();
 
-  if (load_namespace("ports", dcfg->ports, dcfg->ports_n) < 0) {
-    return 1;
-  }
   if (load_namespace("interfaces", dcfg->iface, dcfg->iface_n) < 0) {
     return 1;
   }
@@ -322,41 +188,27 @@ int main_linkd(int argc, char **argv) {
     }
   }
 
-  // Startup order is load-bearing: ports -> plugins -> port_apply -> nl_open
-  // -> initial resync -> ready -> event loop. frr must not start before the
-  // ready file exists or zebra misses the swpN netdevs.
-  //
-  // A plugin that fails to start is not fatal: the backoff retries it, and
-  // with none configured every dataplane call is a no-op.
-  dp_start();
-
-  if (ipc_init() != 0) {
-    log_warn("ipc: init failed, ifup/ifquery will not be available");
+  // Startup order is fixed: ctl -> nl_open -> apply -> resync -> ready ->
+  // event loop. Downstream services gate on the ready file.
+  if (ctl_init(config_path) != 0) {
+    log_warn("ctl: init failed, reload will not be available");
   }
-
-  apply_ports();
-  // Interfaces are applied via netlink/system ip after ports, before resync
-  // so that the subsequent nl_resync sees them.
 
   nl_fd = nl_open();
   if (nl_fd < 0) {
-    dp_stop();
-    ports_free();
+    ctl_fini();
     ifaces_free();
-    ipc_fini();
     return 1;
   }
 
   // After nl_open so the resync below observes what this creates.
-  apply_interfaces();
+  nl_apply_configured();
 
-  // Fail loud: never publish readiness on partial state; runit retries.
+  // Never publish readiness on partial state; the supervisor retries.
   if (nl_resync(nl_fd) != 0) {
     log_fatal("netlink: initial resync failed");
     close(nl_fd);
-    ipc_fini();
-    dp_stop();
-    ports_free();
+    ctl_fini();
     ifaces_free();
     return 1;
   }
@@ -364,9 +216,7 @@ int main_linkd(int argc, char **argv) {
   if (ready_file && *ready_file) {
     if (ready_publish(ready_file) != 0) {
       close(nl_fd);
-      ipc_fini();
-      dp_stop();
-      ports_free();
+      ctl_fini();
       ifaces_free();
       return 1;
     }
@@ -375,12 +225,10 @@ int main_linkd(int argc, char **argv) {
 
   rc = nl_run(nl_fd, resync_interval);
   close(nl_fd);
-  ipc_fini();
+  ctl_fini();
 
   ready_remove(ready_file);
   dhcp_stop_all();
-  dp_stop();
-  ports_free();
   ifaces_free();
 
   if (log_file) fclose(log_file);

@@ -1,16 +1,35 @@
 #define _GNU_SOURCE
-#include <stdio.h>
 
-#include "cli/client.h"
+#include <errno.h>
+#include <net/if.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "netlink/rtnl.h"
 #include "registry.h"
 
-int main_ifdown(int argc, char *argv[]) {
-  if (argc < 2) {
+// Direct kernel client: clears IFF_UP and nothing else. The daemon tears the
+// interface down from the resulting mirror event.
+static int main_ifdown(int argc, const char **argv) {
+  unsigned ifindex;
+
+  if (argc != 2) {
     fprintf(stderr, "usage: ifdown <interface>\n");
     return 1;
   }
-  const char *cmd[] = { "IFDOWN", argv[1] };
-  return linkd_call(2, cmd);
+
+  ifindex = if_nametoindex(argv[1]);
+  if (!ifindex) {
+    fprintf(stderr, "ifdown: %s: %s\n", argv[1], strerror(errno));
+    return 1;
+  }
+
+  if (rtnl_link_down(argv[1]) != 0) {
+    fprintf(stderr, "ifdown: %s: %s\n", argv[1], strerror(errno));
+    return 1;
+  }
+  return 0;
 }
 
 __attribute__((constructor))

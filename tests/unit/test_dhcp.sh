@@ -49,8 +49,6 @@ run_linkd() {
 # --- rendering --------------------------------------------------------------
 cat > "${T}/render.cnf" <<EOF
 config_iface ${T}/net/interfaces
-config_ports /nonexistent
-listen unix://${T}/linkd.sock
 dhcp_client ${FIXTURE} --dev {{interface}} --pair {{interface}}:{{interface}} --literal plain
 EOF
 
@@ -74,8 +72,6 @@ assert_contains "${out}" "lease will not be renewed" \
 # --- nothing configured -----------------------------------------------------
 cat > "${T}/noclient.cnf" <<EOF
 config_iface ${T}/net/interfaces
-config_ports /nonexistent
-listen unix://${T}/linkd.sock
 EOF
 
 out=$(run_linkd "${T}/noclient.cnf")
@@ -89,8 +85,6 @@ assert_contains "${out}" "no dhcp_client configured" \
 mkdir -p "${T}/etc/linkd"
 cat > "${T}/etc/linkd/udhcpc.cnf" <<EOF
 config_iface ${T}/net/interfaces
-config_ports /nonexistent
-listen unix://${T}/linkd.sock
 dhcp_client ${FIXTURE} --from-dropin {{interface}}
 EOF
 
@@ -111,8 +105,6 @@ fi
 # --- unresolvable command ---------------------------------------------------
 cat > "${T}/missing.cnf" <<EOF
 config_iface ${T}/net/interfaces
-config_ports /nonexistent
-listen unix://${T}/linkd.sock
 dhcp_client ${T}/emptybin/definitely-not-here {{interface}}
 EOF
 

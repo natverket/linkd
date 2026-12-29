@@ -19,12 +19,11 @@ for l in ifup ifdown ifquery ifreload linkctl; do
   ln -s "$BIN" "${TMPDIR}/${l}"
 done
 
-# ifup with no daemon: either usage, or a connect failure naming linkd. Both
-# prove dispatch worked; what must not happen is linkd's own daemon output.
+# ifup is a direct kernel client: with no arguments it prints usage and never
+# dispatches linkd's daemon help. Prove dispatch worked and the daemon did not.
 out=$("${TMPDIR}/ifup" 2>&1 || true)
 case "${out}" in
   *"usage: ifup"*)              echo "PASS: ifup dispatches (usage)" ;;
-  *"Is linkd running"*)         echo "PASS: ifup dispatches (connect refused, daemon not running)" ;;
   *)
     echo "FAIL: ifup via symlink did not dispatch" >&2
     printf '%s\n' "${out}" | head -5 >&2

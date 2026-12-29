@@ -1,16 +1,35 @@
 #define _GNU_SOURCE
-#include <stdio.h>
 
-#include "cli/client.h"
+#include <errno.h>
+#include <net/if.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "netlink/rtnl.h"
 #include "registry.h"
 
-int main_ifup(int argc, char *argv[]) {
-  if (argc < 2) {
+// Direct kernel client: sets IFF_UP and nothing else. The daemon configures
+// the interface from the resulting mirror event.
+static int main_ifup(int argc, const char **argv) {
+  unsigned ifindex;
+
+  if (argc != 2) {
     fprintf(stderr, "usage: ifup <interface>\n");
     return 1;
   }
-  const char *cmd[] = { "IFUP", argv[1] };
-  return linkd_call(2, cmd);
+
+  ifindex = if_nametoindex(argv[1]);
+  if (!ifindex) {
+    fprintf(stderr, "ifup: %s: %s\n", argv[1], strerror(errno));
+    return 1;
+  }
+
+  if (rtnl_link_up(argv[1]) != 0) {
+    fprintf(stderr, "ifup: %s: %s\n", argv[1], strerror(errno));
+    return 1;
+  }
+  return 0;
 }
 
 __attribute__((constructor))

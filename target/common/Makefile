@@ -7,7 +7,11 @@ SRC+=$(wildcard src/*.c)
 SRC+=$(wildcard src/*/*.c)
 SRC+=$(wildcard src/*/*/*.c)
 
-CFLAGS?=-Wall -Wextra -O2
+WARN+=-Wall -Wextra -Wpedantic
+WARN+=-Wshadow -Wcast-qual -Wwrite-strings -Wvla
+WARN+=-Wmissing-prototypes -Wstrict-prototypes
+
+CFLAGS?=$(WARN) -O2
 LDFLAGS?=
 
 # Drop unreferenced code: dependencies export whole libraries, of which we use

@@ -1,8 +1,9 @@
 #ifndef __LINKD_CLI_CLIENT_H__
 #define __LINKD_CLI_CLIENT_H__
 
-// Connect to the daemon, send argv as a RESP command, render the reply.
-// Returns a process exit code: 0 on success, 1 on error.
-int linkd_call(int argc, const char **argv);
+// Send one JSON-RPC request to the control socket, print the matching
+// response line. `params_json` may be NULL.
+// Returns a process exit code: 0 on result, 1 on error response or failure.
+int linkd_call(const char *method, const char *params_json);
 
 #endif // __LINKD_CLI_CLIENT_H__

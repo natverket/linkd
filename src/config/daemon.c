@@ -9,7 +9,6 @@
 #include "finwo/cnfparse.h"
 
 #include "config/daemon.h"
-#include "dataplane/plugin.h"
 #include "util/config.h"
 
 static struct linkd_daemon_cfg cfg;
@@ -57,35 +56,9 @@ static struct cnf_directive *take_list(struct cnf_directive *dir, char ***list, 
 // ---------------------------------------------------------------------------
 // directives
 
-static struct cnf_directive *h_config_ports(FILE *fd, struct cnf_directive *dir, void *user) {
-  (void)fd; (void)user;
-  return take_list(dir, &cfg.ports, &cfg.ports_n);
-}
-
 static struct cnf_directive *h_config_iface(FILE *fd, struct cnf_directive *dir, void *user) {
   (void)fd; (void)user;
   return take_list(dir, &cfg.iface, &cfg.iface_n);
-}
-
-// Additive: listening on several addresses at once is the point.
-static struct cnf_directive *h_listen(FILE *fd, struct cnf_directive *dir, void *user) {
-  (void)fd; (void)user;
-  if (dir->argc != 1) {
-    cfg_error("listen needs exactly one address, e.g. unix:///var/run/linkd.sock");
-    cnf_directive_free(dir);
-    return NULL;
-  }
-  const char *a = dir->argv[0];
-  if (strncmp(a, "unix://", 7) && strncmp(a, "tcp://", 6)) {
-    cfg_error("listen: unsupported address `%s' (expected unix:// or tcp://)", a);
-    cnf_directive_free(dir);
-    return NULL;
-  }
-  if (list_append(&cfg.listen, &cfg.listen_n, a) != 0) {
-    cfg_error("out of memory reading listen");
-  }
-  cnf_directive_free(dir);
-  return NULL;
 }
 
 // Not split on whitespace here: cnfparse already tokenised, so `dhcp_client
@@ -96,120 +69,30 @@ static struct cnf_directive *h_dhcp_client(FILE *fd, struct cnf_directive *dir, 
   return take_list(dir, &cfg.dhcp_client, &cfg.dhcp_client_n);
 }
 
-static struct cnf_directive *h_authfile(FILE *fd, struct cnf_directive *dir, void *user) {
-  (void)fd; (void)user;
-  if (dir->argc != 1) {
-    cfg_error("authfile needs exactly one path");
-    cnf_directive_free(dir);
-    return NULL;
-  }
-  free(cfg.authfile);
-  cfg.authfile = strdup(dir->argv[0]);
-  if (!cfg.authfile) cfg_error("out of memory reading authfile");
-  cnf_directive_free(dir);
-  return NULL;
-}
-
-// Opens a stanza. Known sub-directives handled here; the first unknown one
-// ends the stanza and is handed back for re-dispatch.
-static struct cnf_directive *h_plugin(FILE *fd, struct cnf_directive *dir, void *user) {
-  (void)user;
-
-  if (dir->argc != 1) {
-    cfg_error("plugin needs exactly one executable path or tcp:// address");
-    cnf_directive_free(dir);
-    return NULL;
-  }
-
-  struct linkd_plugin_cfg *p = calloc(1, sizeof(*p));
-  if (!p) {
-    cfg_error("out of memory reading plugin");
-    cnf_directive_free(dir);
-    return NULL;
-  }
-  p->target = strdup(dir->argv[0]);
-  if (!p->target) {
-    free(p);
-    cfg_error("out of memory reading plugin");
-    cnf_directive_free(dir);
-    return NULL;
-  }
-  cnf_directive_free(dir);
-
-  // Append: plugins are broadcast to in declaration order.
-  struct linkd_plugin_cfg **tail = &cfg.plugins;
-  while (*tail) tail = &(*tail)->next;
-  *tail = p;
-
-  for (;;) {
-    struct cnf_directive *sub = cnf_directive_read(fd);
-    if (!sub) return NULL; // EOF ends the stanza
-
-    if (!strcasecmp(sub->name, "optional")) {
-      if (sub->argc != 0) {
-        cfg_error("plugin %s: optional takes no arguments", p->target);
-        cnf_directive_free(sub);
-        return NULL;
-      }
-      p->optional = 1;
-      cnf_directive_free(sub);
-      continue;
-    }
-
-    // Unknown to us: the plugin gets first refusal. Starting it here is what
-    // makes its config vocabulary discoverable at all -- CONFIG LIST cannot
-    // be asked of a process that is not running.
-    struct dp_plugin *dp = dp_plugin_for(p->target);
-    if (dp && dp_plugin_config_supports(dp, sub->name)) {
-      if (dp_plugin_config_set(dp, sub->name, sub->argv, sub->argc) != 0) {
-        cfg_error("plugin %s rejected `%s'", p->target, sub->name);
-        cnf_directive_free(sub);
-        return NULL;
-      }
-      cnf_directive_free(sub);
-      continue;
-    }
-
-    // Neither side claims it: ends the stanza, hand it back for re-dispatch.
-    return sub;
-  }
-}
-
 // ---------------------------------------------------------------------------
 
 void daemon_cfg_register(void) {
   struct cfg_ns *ns = cfg_ns_get("linkd");
-  cfg_register_directive(ns, "config_ports", h_config_ports);
   cfg_register_directive(ns, "config_iface", h_config_iface);
-  cfg_register_directive(ns, "listen",       h_listen);
-  cfg_register_directive(ns, "authfile",     h_authfile);
   cfg_register_directive(ns, "dhcp_client",  h_dhcp_client);
-  cfg_register_directive(ns, "plugin",       h_plugin);
 }
 
-// Per-field, so a config setting only `listen` still gets working paths.
+// Per-field, so a config setting only `dhcp_client` still gets working paths.
 static void apply_defaults(void) {
   if (cfg_defaults_applied) return;
   cfg_defaults_applied = 1;
 
-  if (cfg.ports_n == 0) {
-    list_append(&cfg.ports, &cfg.ports_n, "/etc/network/ports");
-    list_append(&cfg.ports, &cfg.ports_n, "/etc/network/ports.d/*.cnf");
-  }
   if (cfg.iface_n == 0) {
     list_append(&cfg.iface, &cfg.iface_n, "/etc/network/interfaces");
     list_append(&cfg.iface, &cfg.iface_n, "/etc/network/interfaces.d/*.cnf");
-  }
-  if (cfg.listen_n == 0) {
-    list_append(&cfg.listen, &cfg.listen_n, "unix:///var/run/linkd.sock");
   }
 }
 
 // `source` expands the glob, so a directory with no drop-ins is not an error.
 static int load_confdir(void) {
-  static const char stub[] = "source " LINKD_CONFIG_DIR "/*.cnf\n";
+  static char stub[] = "source " LINKD_CONFIG_DIR "/*.cnf\n";
 
-  FILE *fd = fmemopen((void *)stub, sizeof(stub) - 1, "r");
+  FILE *fd = fmemopen(stub, sizeof(stub) - 1, "r");
   if (!fd) {
     perror("Could not open in-memory config");
     return CFG_RET_ERROR;
@@ -290,47 +173,13 @@ int load_namespace(const char *ns_name, char **patterns, size_t n) {
   return rc;
 }
 
-const char *daemon_cfg_unix_socket(void) {
-  apply_defaults();
-  for (size_t i = 0; i < cfg.listen_n; i++) {
-    if (!strncmp(cfg.listen[i], "unix://", 7)) return cfg.listen[i] + 7;
-  }
-  return NULL;
-}
-
-const char *linkd_client_socket(void) {
-  static int loaded = 0;
-  if (!loaded) {
-    loaded = 1;
-    daemon_cfg_register();
-    // Failure is not fatal here: fall through to the default rather than
-    // leaving the operator with no way to reach a running daemon.
-    daemon_cfg_load(getenv("LINKD_CONFIG"));
-  }
-  const char *p = daemon_cfg_unix_socket();
-  return p ? p : "/var/run/linkd.sock";
-}
-
 const struct linkd_daemon_cfg *daemon_cfg(void) {
   apply_defaults();
   return &cfg;
 }
 
 void daemon_cfg_free(void) {
-  list_free(&cfg.ports,  &cfg.ports_n);
   list_free(&cfg.iface,  &cfg.iface_n);
-  list_free(&cfg.listen, &cfg.listen_n);
   list_free(&cfg.dhcp_client, &cfg.dhcp_client_n);
-  free(cfg.authfile);
-  cfg.authfile = NULL;
-
-  struct linkd_plugin_cfg *p = cfg.plugins;
-  while (p) {
-    struct linkd_plugin_cfg *next = p->next;
-    free(p->target);
-    free(p);
-    p = next;
-  }
-  cfg.plugins = NULL;
   cfg_defaults_applied = 0;
 }

@@ -20,19 +20,18 @@
 #include <linux/rtnetlink.h>
 
 #include <arpa/inet.h>
+#include <strings.h>
 
 #include "rxi/log.h"
 
-#include "dataplane.h"
-#include "dataplane/plugin.h"
-#include "../dhcp.h"
-
+#include "../config/ifaces.h"
+#include "../ctl.h"
 #include "filter.h"
 #include "netlink.h"
-#include "../ipc.h"
+#include "rtnl.h"
+#include "../dhcp.h"
 
 #define NL_BUFSZ (64 * 1024)
-#define NL_MAX_NH 16
 
 // VRF masters: master ifindex -> table id + name. Single digits expected.
 struct vrf_master {
@@ -145,8 +144,8 @@ static uint32_t vrf_table_of_iface(int ifindex) {
   return RT_TABLE_MAIN;
 }
 
-// rtm_table is 8-bit; ids above 255 arrive via RTA_TABLE with rtm_table set to
-// RT_TABLE_COMPAT. Getting this wrong silently aliases VRF tables onto MAIN.
+// rtm_table is 8-bit; ids >255 arrive via RTA_TABLE with rtm_table set to
+// RT_TABLE_COMPAT. Missing that aliases VRF tables onto MAIN.
 static uint32_t route_table_of(const struct rtmsg *rtm, struct rtattr **tb) {
   uint32_t table = rtm->rtm_table;
   if (table == RT_TABLE_COMPAT && tb[RTA_TABLE]) {
@@ -164,8 +163,172 @@ static void parse_rtattr(struct rtattr **tb, int max, struct rtattr *rta, int le
 }
 
 // No NDMSG_RTA helper in the UAPI headers; attrs follow the fixed struct.
-static struct rtattr *ndmsg_rta(const struct ndmsg *ndm) {
+static struct rtattr *ndmsg_rta(struct ndmsg *ndm) {
   return (struct rtattr *)(((char *)ndm) + NLMSG_ALIGN(sizeof(*ndm)));
+}
+
+// Last-seen IFF_UP per name. Act on changes only; dumps and unchanged
+// re-notifications must not re-run procedures.
+struct link_seen {
+  char name[IF_NAMESIZE];
+  int  up;
+};
+
+#define LINK_SEEN_MAX 256
+static struct link_seen links_seen[LINK_SEEN_MAX];
+static int links_seen_n = 0;
+
+// Stores the new state; returns the previous one, or -1 if unseen.
+static int link_seen_update(const char *name, int up) {
+  int i;
+  for (i = 0; i < links_seen_n; i++) {
+    if (!strcmp(links_seen[i].name, name)) {
+      int prev = links_seen[i].up;
+      links_seen[i].up = up;
+      return prev;
+    }
+  }
+  if (links_seen_n < LINK_SEEN_MAX) {
+    snprintf(links_seen[links_seen_n].name, IF_NAMESIZE, "%s", name);
+    links_seen[links_seen_n].up = up;
+    links_seen_n++;
+  }
+  return -1;
+}
+
+static void link_seen_drop(const char *name) {
+  int i;
+  for (i = 0; i < links_seen_n; i++) {
+    if (!strcmp(links_seen[i].name, name)) {
+      links_seen[i] = links_seen[--links_seen_n];
+      return;
+    }
+  }
+}
+
+static int run_hook(const char *cmd) {
+  if (!cmd || !*cmd) return 0;
+  log_info("configure: hook: %s", cmd);
+  if (system(cmd) != 0) {
+    log_warn("configure: hook `%s` failed", cmd);
+    return -1;
+  }
+  return 0;
+}
+
+// Configure procedure for one interface. Idempotent. Failed steps are logged
+// by rtnl_* and skipped; a failing hook stops the procedure for this interface.
+static void iface_configure(const char *ifname) {
+  struct linkd_iface *iface = ifaces_find(ifname);
+  if (!iface) return;
+
+  if (iface->pre_up && run_hook(iface->pre_up) != 0) return;
+
+  if (iface->vlan_id >= 0) {
+    const char *raw = iface->vlan_raw_device;
+    char tmp[IF_NAMESIZE];
+    if (!raw) {
+      char *dot = strrchr(iface->name, '.');
+      if (dot) {
+        size_t len = (size_t)(dot - iface->name);
+        if (len < sizeof(tmp)) {
+          memcpy(tmp, iface->name, len);
+          tmp[len] = '\0';
+          raw = tmp;
+        }
+      }
+    }
+    if (raw) {
+      log_info("configure: %s vlan %d on %s", ifname, iface->vlan_id, raw);
+      rtnl_vlan_create(ifname, raw, iface->vlan_id);
+    }
+  }
+
+  if (iface_is_vrf(iface)) {
+    log_info("configure: %s vrf table %d", ifname, iface->vrf_table);
+    rtnl_vrf_create(ifname, (uint32_t)iface->vrf_table);
+  }
+
+  if (iface_is_bridge(iface)) {
+    log_info("configure: %s bridge (ports %s)", ifname,
+             iface->bridge_ports ? iface->bridge_ports : "(none)");
+    rtnl_bridge_create(ifname);
+    if (iface->bridge_stp) {
+      bool on = !strcasecmp(iface->bridge_stp, "on") || !strcasecmp(iface->bridge_stp, "yes");
+      rtnl_bridge_set_stp(ifname, on);
+    }
+    if (iface->bridge_vlan_aware >= 0) {
+      rtnl_bridge_set_vlan_aware(ifname, iface->bridge_vlan_aware);
+    }
+    if (iface->bridge_ports && strcasecmp(iface->bridge_ports, "none") != 0) {
+      char *ports = strdup(iface->bridge_ports);
+      char *tok = strtok(ports, " \t");
+      while (tok) {
+        if (strcasecmp(tok, "none") == 0) { tok = strtok(NULL, " \t"); continue; }
+        rtnl_bridge_add_port(ifname, tok);
+        rtnl_link_up(tok);
+        tok = strtok(NULL, " \t");
+      }
+      free(ports);
+    }
+  }
+
+  // Entering a VRF flushes addresses: enslave first.
+  if (iface->vrf_master) {
+    rtnl_vrf_add_port(iface->vrf_master, ifname);
+  }
+
+  log_info("configure: link up %s", ifname);
+  rtnl_link_up(ifname);
+
+  if (iface_method_is(iface, "dhcp")) {
+    if (dhcp_start(ifname) != 0) log_error("configure: dhcp failed for %s", ifname);
+  }
+  if (!iface_method_is(iface, "manual")) {
+    for (struct iface_addr *a = iface->addrs; a; a = a->next) {
+      log_info("configure: addr %s dev %s", a->address, ifname);
+      rtnl_addr_add(ifname, a->address, a->netmask);
+    }
+  }
+  if (iface->gateway) {
+    log_info("configure: gateway %s via %s", iface->gateway, ifname);
+    rtnl_route_add_default(iface->gateway, ifname);
+  }
+  if (iface->mtu) rtnl_link_set_mtu(ifname, iface->mtu);
+  if (iface->hwaddress) rtnl_link_set_hwaddr(ifname, iface->hwaddress);
+  if (iface->post_up) run_hook(iface->post_up);
+}
+
+// Teardown for one interface. The link-down flushes addresses and routes in
+// the kernel; only the client and the hooks need action.
+static void iface_teardown(const char *ifname) {
+  struct linkd_iface *iface = ifaces_find(ifname);
+  if (!iface) return;
+
+  if (iface->pre_down && run_hook(iface->pre_down) != 0) return;
+  dhcp_stop(ifname);
+  rtnl_link_down(ifname);
+  if (iface->post_down) run_hook(iface->post_down);
+}
+
+// Apply pass: bring up and configure every `auto` interface. VRF devices are
+// created first because enslavement needs the master to exist.
+int nl_apply_configured(void) {
+  struct linkd_iface *cur;
+
+  for (cur = ifaces_list(); cur; cur = cur->next) {
+    if (!cur->auto_flag) continue;
+    if (!iface_is_vrf(cur)) continue;
+    log_info("apply: vrf %s table %d", cur->name, cur->vrf_table);
+    rtnl_vrf_create(cur->name, (uint32_t)cur->vrf_table);
+    rtnl_link_up(cur->name);
+  }
+
+  for (cur = ifaces_list(); cur; cur = cur->next) {
+    if (!cur->auto_flag) continue;
+    iface_configure(cur->name);
+  }
+  return 0;
 }
 
 static int handle_link(struct nlmsghdr *nh) {
@@ -216,11 +379,11 @@ static int handle_link(struct nlmsghdr *nh) {
       vrf_master_remove(ifi->ifi_index);
       log_info("netlink: vrf %s removed", ifname);
     }
-    if (dp_port_admin(ifname, false) != DP_RET_OK) {
-      log_error("netlink: port_admin %s down failed", ifname);
-    }
+    link_seen_drop(ifname);
     return 0;
   }
+
+  int up, prev;
 
   vrf_member_set(ifi->ifi_index, master);
   if (is_vrf && vrf_table) {
@@ -234,24 +397,24 @@ static int handle_link(struct nlmsghdr *nh) {
     }
   }
 
-  log_debug("netlink: link %s %s mtu %u", ifname, (ifi->ifi_flags & IFF_UP) ? "up" : "down", mtu);
-  if (dp_port_admin(ifname, (ifi->ifi_flags & IFF_UP) ? true : false) != DP_RET_OK) {
-    log_error("netlink: port_admin %s failed", ifname);
-  }
-  if (mtu && dp_port_mtu(ifname, mtu) != DP_RET_OK) {
-    log_error("netlink: port_mtu %s %u failed", ifname, mtu);
-  }
+  up = (ifi->ifi_flags & IFF_UP) ? 1 : 0;
+  log_debug("netlink: link %s %s mtu %u", ifname, up ? "up" : "down", mtu);
+
+  prev = link_seen_update(ifname, up);
+
+  // Dump replies update state only; configure/teardown run on events.
+  if (nh->nlmsg_flags & NLM_F_MULTI) return 0;
+  if (up && prev != 1) iface_configure(ifname);
+  else if (!up && prev == 1) iface_teardown(ifname);
   return 0;
 }
 
+// Local address: IFA_LOCAL on point-to-point v4, else IFA_ADDRESS.
 static int handle_addr(struct nlmsghdr *nh) {
   struct ifaddrmsg *ifa = NLMSG_DATA(nh);
   struct rtattr *tb[IFA_MAX + 1];
   char ifname[IF_NAMESIZE] = "";
-  struct dp_rif rif;
-  struct dp_addr addr;
-  void *bytes = NULL;
-  size_t want = 0;
+  uint32_t table;
   int len;
   int del;
 
@@ -260,36 +423,17 @@ static int handle_addr(struct nlmsghdr *nh) {
   parse_rtattr(tb, IFA_MAX, IFA_RTA(ifa), len);
 
   if (ifa->ifa_family != AF_INET && ifa->ifa_family != AF_INET6) return 0;
-  // IFA_LOCAL is the local address on point-to-point v4; IFA_ADDRESS would be
-  // the peer. Prefer LOCAL whenever present.
-  if (tb[IFA_LOCAL]) bytes = RTA_DATA(tb[IFA_LOCAL]);
-  else if (tb[IFA_ADDRESS]) bytes = RTA_DATA(tb[IFA_ADDRESS]);
-  else return 0;
-  want = (ifa->ifa_family == AF_INET) ? 4 : 16;
-
+  if (!tb[IFA_LOCAL] && !tb[IFA_ADDRESS]) return 0;
   if (!if_indextoname(ifa->ifa_index, ifname)) return 0;
 
-  memset(&addr, 0, sizeof(addr));
-  addr.family = ifa->ifa_family;
-  addr.prefixlen = ifa->ifa_prefixlen;
-  memcpy(addr.addr, bytes, want);
-
-  memset(&rif, 0, sizeof(rif));
-  rif.ifname = ifname;
-  rif.addr = addr;
-  rif.table = vrf_table_of_iface(ifa->ifa_index);
-  if (!nl_table_allowed(rif.table)) {
-    log_debug("netlink: rif %s skipped (table %u not tracked)", ifname, rif.table);
+  table = vrf_table_of_iface(ifa->ifa_index);
+  if (!nl_table_allowed(table)) {
+    log_debug("netlink: rif %s skipped (table %u not tracked)", ifname, table);
     return 0;
   }
 
   del = (nh->nlmsg_type == RTM_DELADDR);
-  log_debug("netlink: rif %s %s table %u", ifname, del ? "del" : "add", rif.table);
-  if (del) {
-    if (dp_rif_del(&rif) != DP_RET_OK) log_error("netlink: rif_del %s failed", ifname);
-  } else {
-    if (dp_rif_add(&rif) != DP_RET_OK) log_error("netlink: rif_add %s failed", ifname);
-  }
+  log_debug("netlink: rif %s %s table %u", ifname, del ? "del" : "add", table);
   return 0;
 }
 
@@ -297,7 +441,7 @@ static int handle_neigh(struct nlmsghdr *nh) {
   struct ndmsg *ndm = NLMSG_DATA(nh);
   struct rtattr *tb[NDA_MAX + 1];
   char ifname[IF_NAMESIZE] = "";
-  struct dp_neigh neigh;
+  uint32_t table;
   int len;
   int del;
 
@@ -306,53 +450,27 @@ static int handle_neigh(struct nlmsghdr *nh) {
   parse_rtattr(tb, NDA_MAX, ndmsg_rta(ndm), len);
 
   if (ndm->ndm_family != AF_INET && ndm->ndm_family != AF_INET6) return 0;
-  // Valid-only: incomplete/failed resolutions never reach the dataplane.
   del = (nh->nlmsg_type == RTM_DELNEIGH);
-  if (!del) {
-    if (ndm->ndm_state & (NUD_FAILED | NUD_INCOMPLETE)) del = 1;
-    else if (!(ndm->ndm_state & (NUD_PERMANENT | NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE))) {
-      return 0;
-    }
-  }
+  if (!del && (ndm->ndm_state & (NUD_FAILED | NUD_INCOMPLETE))) del = 1;
   if (!tb[NDA_DST]) return 0;
-  if (!del && (!tb[NDA_LLADDR] || RTA_PAYLOAD(tb[NDA_LLADDR]) != 6)) {
-    log_debug("netlink: neigh skipped (no MAC)");
-    return 0;
-  }
   if (!if_indextoname(ndm->ndm_ifindex, ifname)) return 0;
 
-  memset(&neigh, 0, sizeof(neigh));
-  neigh.ifname = ifname;
-  neigh.addr.family = ndm->ndm_family;
-  neigh.addr.prefixlen = (ndm->ndm_family == AF_INET) ? 32 : 128;
-  memcpy(neigh.addr.addr, RTA_DATA(tb[NDA_DST]), (ndm->ndm_family == AF_INET) ? 4 : 16);
-  if (!del) memcpy(neigh.mac, RTA_DATA(tb[NDA_LLADDR]), 6);
-  neigh.table = vrf_table_of_iface(ndm->ndm_ifindex);
-  if (!nl_table_allowed(neigh.table)) {
-    log_debug("netlink: neigh %s skipped (table %u not tracked)", ifname, neigh.table);
+  table = vrf_table_of_iface(ndm->ndm_ifindex);
+  if (!nl_table_allowed(table)) {
+    log_debug("netlink: neigh %s skipped (table %u not tracked)", ifname, table);
     return 0;
   }
 
-  log_debug("netlink: neigh %s %s table %u", ifname, del ? "del" : "add", neigh.table);
-  if (del) {
-    if (dp_neigh_del(&neigh) != DP_RET_OK) log_error("netlink: neigh_del failed");
-  } else {
-    if (dp_neigh_add(&neigh) != DP_RET_OK) log_error("netlink: neigh_add failed");
-  }
+  log_debug("netlink: neigh %s %s table %u", ifname, del ? "del" : "add", table);
   return 0;
 }
 
 static int handle_route(struct nlmsghdr *nh) {
   struct rtmsg *rtm = NLMSG_DATA(nh);
   struct rtattr *tb[RTA_MAX + 1];
-  struct dp_route route;
-  struct dp_nexthop nhops[NL_MAX_NH];
-  char nhnames[NL_MAX_NH][IF_NAMESIZE];
   uint32_t table;
-  uint32_t metric = 0;
   int len;
   int del;
-  size_t nh_count = 0;
 
   len = (int)(nh->nlmsg_len - NLMSG_LENGTH(sizeof(*rtm)));
   if (len < 0) return 0;
@@ -362,76 +480,9 @@ static int handle_route(struct nlmsghdr *nh) {
   if (!nl_route_allowed(rtm->rtm_family, rtm->rtm_type, rtm->rtm_scope, table)) {
     return 0;
   }
-  if (tb[RTA_PRIORITY]) memcpy(&metric, RTA_DATA(tb[RTA_PRIORITY]), sizeof(metric));
-
-  memset(&route, 0, sizeof(route));
-  memset(nhops, 0, sizeof(nhops));
-  memset(nhnames, 0, sizeof(nhnames));
-  route.dst.family = rtm->rtm_family;
-  route.dst.prefixlen = rtm->rtm_dst_len;
-  if (tb[RTA_DST]) {
-    size_t want = (rtm->rtm_family == AF_INET) ? 4 : 16;
-    memcpy(route.dst.addr, RTA_DATA(tb[RTA_DST]), want);
-  }
-  route.metric = metric;
-  route.table = table;
-
-  if (tb[RTA_MULTIPATH]) {
-    // ECMP: nexthops nest gateways inside each rtnexthop, not at top level.
-    struct rtnexthop *rtnh = RTA_DATA(tb[RTA_MULTIPATH]);
-    int mplen = (int)RTA_PAYLOAD(tb[RTA_MULTIPATH]);
-    while (mplen >= (int)sizeof(*rtnh) && RTNH_OK(rtnh, mplen) && nh_count < NL_MAX_NH) {
-      struct rtattr *hops[RTA_MAX + 1];
-      int cur = RTNH_ALIGN(rtnh->rtnh_len);
-      int hlen = (int)rtnh->rtnh_len - (int)sizeof(*rtnh);
-      memset(hops, 0, sizeof(hops));
-      if (hlen > 0) parse_rtattr(hops, RTA_MAX, RTNH_DATA(rtnh), hlen);
-      if (if_indextoname(rtnh->rtnh_ifindex, nhnames[nh_count])) {
-        nhops[nh_count].ifname = nhnames[nh_count];
-        nhops[nh_count].gw.family = rtm->rtm_family;
-        if (hops[RTA_GATEWAY]) {
-          size_t want = (rtm->rtm_family == AF_INET) ? 4 : 16;
-          memcpy(nhops[nh_count].gw.addr, RTA_DATA(hops[RTA_GATEWAY]), want);
-        } else {
-          nhops[nh_count].gw.family = AF_UNSPEC;
-        }
-        nh_count++;
-      }
-      rtnh = RTNH_NEXT(rtnh);
-      mplen -= cur;
-    }
-    if (mplen > 0 && nh_count >= NL_MAX_NH) {
-      log_warn("netlink: ECMP group truncated to %d nexthops", NL_MAX_NH);
-    }
-  } else {
-    uint32_t oif = 0;
-    if (tb[RTA_OIF]) memcpy(&oif, RTA_DATA(tb[RTA_OIF]), sizeof(oif));
-    // Directly-connected routes carry OIF without a gateway; represent with
-    // an empty (AF_UNSPEC) gw rather than inventing one.
-    if (oif || tb[RTA_GATEWAY]) {
-      if (oif && !if_indextoname(oif, nhnames[0])) return 0;
-      nhops[0].ifname = oif ? nhnames[0] : NULL;
-      nhops[0].gw.family = rtm->rtm_family;
-      if (tb[RTA_GATEWAY]) {
-        size_t want = (rtm->rtm_family == AF_INET) ? 4 : 16;
-        memcpy(nhops[0].gw.addr, RTA_DATA(tb[RTA_GATEWAY]), want);
-      } else {
-        nhops[0].gw.family = AF_UNSPEC;
-      }
-      nh_count = 1;
-    }
-  }
-
-  route.nh = nh_count ? nhops : NULL;
-  route.nh_count = nh_count;
 
   del = (nh->nlmsg_type == RTM_DELROUTE);
-  log_debug("netlink: route %s table %u nh %zu", del ? "del" : "add", table, nh_count);
-  if (del) {
-    if (dp_route_del(&route) != DP_RET_OK) log_error("netlink: route_del table %u failed", table);
-  } else {
-    if (dp_route_add(&route) != DP_RET_OK) log_error("netlink: route_add table %u failed", table);
-  }
+  log_debug("netlink: route %s table %u", del ? "del" : "add", table);
   return 0;
 }
 
@@ -465,8 +516,7 @@ int nl_open(void) {
     log_error("netlink: socket failed: %s", strerror(errno));
     return -1;
   }
-  // Best effort: large receive buffer so bursts become resyncs, not losses.
-  // May fail without privilege in dev environments; event flow still works.
+  // SO_RCVBUFFORCE may fail unprivileged; event flow still works.
   if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &rcvbuf, sizeof(rcvbuf)) != 0) {
     log_warn("netlink: SO_RCVBUFFORCE failed: %s", strerror(errno));
   }
@@ -474,7 +524,7 @@ int nl_open(void) {
 
   memset(&addr, 0, sizeof(addr));
   addr.nl_family = AF_NETLINK;
-  // RTMGRP_* are group bitmasks; RTNLGRP_* are group numbers. Do not mix up.
+  // RTMGRP_* are group bitmasks; RTNLGRP_* are group numbers.
   addr.nl_groups = RTMGRP_LINK | RTMGRP_NEIGH
     | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR
     | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE;
@@ -549,8 +599,8 @@ int nl_dump(int fd, uint16_t type, int family) {
   return rc;
 }
 
-// Full converge: VRF map first (routes resolve against it), then RIFs,
-// neighbours, routes, then the backend's own resync backstop.
+// Full converge: VRF map first (routes resolve against it), then links, RIFs,
+// neighbours, routes.
 int nl_resync(int fd) {
   int fails = 0;
 
@@ -565,10 +615,6 @@ int nl_resync(int fd) {
   if (nl_dump(fd, RTM_GETROUTE, AF_INET) != 0) fails++;
   if (nl_dump(fd, RTM_GETROUTE, AF_INET6) != 0) fails++;
 
-  if (dp_resync() != DP_RET_OK) {
-    log_error("netlink: plugin resync failed");
-    fails++;
-  }
   if (fails) {
     log_warn("netlink: resync finished with %d failures", fails);
     return -1;
@@ -589,9 +635,8 @@ int nl_run(int fd, int resync_interval_s) {
   while (!nl_stop) {
     dhcp_reap();
 
-    // Netlink occupies slot 0; the IPC server contributes its listeners and
-    // every live connection after it.
-    struct pollfd pfds[1 + IPC_MAX_POLLFDS];
+    // Netlink occupies slot 0; the control socket listener follows.
+    struct pollfd pfds[1 + CTL_MAX_POLLFDS];
     int nfds = 1;
     struct timespec now;
     long wait_ms = 30000;
@@ -600,15 +645,14 @@ int nl_run(int fd, int resync_interval_s) {
     pfds[0].fd = fd;
     pfds[0].events = POLLIN;
     pfds[0].revents = 0;
-    nfds += ipc_pollfds(&pfds[1], IPC_MAX_POLLFDS);
+    nfds += ctl_pollfds(&pfds[1], CTL_MAX_POLLFDS);
 
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (resync_interval_s > 0) {
       long remain = resync_interval_s * 1000L - elapsed_ms(&last_resync, &now);
       if (remain <= 0) {
+        // Log-and-continue with one immediate retry.
         if (nl_resync(fd) != 0) {
-          // Log-and-continue with a single immediate retry; the next timer
-          // converges anything still missing.
           log_warn("netlink: periodic resync failed, retrying once");
           if (nl_resync(fd) != 0) log_error("netlink: periodic resync retry failed");
         }
@@ -626,7 +670,7 @@ int nl_run(int fd, int resync_interval_s) {
     }
     if (!pr) continue;
 
-    if (nfds > 1) ipc_dispatch(&pfds[1], nfds - 1);
+    if (nfds > 1) ctl_dispatch(&pfds[1], nfds - 1);
     if (!(pfds[0].revents & POLLIN)) continue;
 
     for (;;) {

@@ -47,11 +47,12 @@ static int rtnl_talk(struct nlmsghdr *nh) {
     return -1;
   }
 
-  // Wait for ACK (NLMSGERR with error 0) or NLMSG_DONE
+  // Wait for ACK (NLMSG_ERROR with error 0) or NLMSG_DONE
   char buf[NL_BUFSZ];
   struct pollfd pfd = { .fd = fd, .events = POLLIN };
   if (poll(&pfd, 1, 5000) <= 0) {
     log_error("rtnl: poll timeout");
+    errno = ETIMEDOUT;
     close(fd);
     return -1;
   }
@@ -69,12 +70,13 @@ static int rtnl_talk(struct nlmsghdr *nh) {
         close(fd);
         return 0; // ACK
       } else {
-        // EEXIST for addr add is not fatal for ifup idempotence -- treat as success
+        // EEXIST is success for idempotent applies
         if (err->error == -EEXIST) {
-          log_debug("rtnl: NLMSGERR EEXIST (already exists, treating as success)");
+          log_debug("rtnl: NLMSGERR EEXIST (treating as success)");
           close(fd);
           return 0;
         }
+        errno = -err->error;
         log_error("rtnl: NLMSGERR %s", strerror(-err->error));
         close(fd);
         return -1;
@@ -414,12 +416,8 @@ int rtnl_bridge_create(const char *name) {
   return rtnl_talk(nh);
 }
 
-// Create a VRF device bound to a routing table.
-//
-// A VRF is an L3 master device: enslaved interfaces have their routes looked
-// up in IFLA_VRF_TABLE instead of main. The table id is not decoration -- it
-// IS the separation, which is why it is mandatory here rather than defaulted.
-// Requires CONFIG_NET_VRF (shipped as a module, see the kernel templates).
+// VRF device bound to a routing table: enslaved interfaces resolve routes in
+// IFLA_VRF_TABLE. Requires CONFIG_NET_VRF.
 int rtnl_vrf_create(const char *name, uint32_t table) {
   if (!name || !table) return -1;
   if (if_nametoindex(name) != 0) {
@@ -448,8 +446,7 @@ int rtnl_vrf_create(const char *name, uint32_t table) {
   return rtnl_talk(nh);
 }
 
-// Enslave an interface to a VRF. Same IFLA_MASTER mechanism as bridge
-// enslavement -- the kernel distinguishes them by the master's kind.
+// Enslave to a VRF: same IFLA_MASTER as bridge enslavement, kind differs.
 int rtnl_vrf_add_port(const char *vrf, const char *port) {
   unsigned vidx = if_nametoindex(vrf);
   unsigned pidx = if_nametoindex(port);
@@ -557,13 +554,216 @@ int rtnl_bridge_del_port(const char *br, const char *port) {
   ifi = NLMSG_DATA(nh);
   ifi->ifi_family = AF_UNSPEC;
   ifi->ifi_index = pidx;
-  // No master = 0 removes from bridge? Actually need to set master 0 and use NLM_F?
-  // For del, we set master to 0 and use RTM_NEWLINK with master 0? The kernel handles master 0 as no bridge.
-  // Alternative is to use RTM_DELLINK? No, enslavement is via master.
-  // Setting master to 0 and sending NEWLINK should release.
-  // But to be safe, we send with master 0 and hope.
-  // If that doesn't work, we can try to use `ip link set dev port nomaster`
+  // Master 0 releases the port.
   uint32_t zero = 0;
   addattr_l(nh, sizeof(buf), IFLA_MASTER, &zero, sizeof(zero));
   return rtnl_talk(nh);
+}
+
+// ---------------------------------------------------------------------------
+// Read path for the query tools.
+
+#define QUERY_BUFSZ (32 * 1024)
+
+static void parse_rtattr(struct rtattr **tb, int max, struct rtattr *rta, int len) {
+  memset(tb, 0, sizeof(struct rtattr *) * (max + 1));
+  while (RTA_OK(rta, len)) {
+    if (rta->rta_type <= max) tb[rta->rta_type] = rta;
+    rta = RTA_NEXT(rta, len);
+  }
+}
+
+// Read replies until DONE/ERROR or the handler signals done (1), error (-1).
+static int rtnl_read(int fd, int (*on_msg)(struct nlmsghdr *, void *), void *ud) {
+  char buf[QUERY_BUFSZ];
+
+  for (;;) {
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    struct nlmsghdr *h;
+    ssize_t len;
+
+    if (poll(&pfd, 1, 5000) <= 0) {
+      errno = ETIMEDOUT;
+      return -1;
+    }
+    len = recv(fd, buf, sizeof(buf), 0);
+    if (len < 0) return -1;
+
+    h = (struct nlmsghdr *)buf;
+    while (NLMSG_OK(h, (int)len)) {
+      int r;
+      if (h->nlmsg_type == NLMSG_DONE) return 0;
+      if (h->nlmsg_type == NLMSG_ERROR) {
+        struct nlmsgerr *e = NLMSG_DATA(h);
+        if (e->error == 0) return 0;
+        errno = -e->error;
+        return -1;
+      }
+      r = on_msg(h, ud);
+      if (r != 0) return r < 0 ? -1 : 0;
+      h = NLMSG_NEXT(h, len);
+    }
+  }
+}
+
+static void info_from_link(struct nlmsghdr *h, struct rtnl_link_info *out) {
+  struct ifinfomsg *ifi = NLMSG_DATA(h);
+  struct rtattr *tb[IFLA_MAX + 1];
+  int len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifi)));
+
+  if (len < 0) return;
+  parse_rtattr(tb, IFLA_MAX, IFLA_RTA(ifi), len);
+
+  out->index = ifi->ifi_index;
+  out->flags = ifi->ifi_flags;
+  if (tb[IFLA_IFNAME])
+    snprintf(out->name, sizeof(out->name), "%s", (char *)RTA_DATA(tb[IFLA_IFNAME]));
+  if (tb[IFLA_MTU]) memcpy(&out->mtu, RTA_DATA(tb[IFLA_MTU]), sizeof(int));
+  if (tb[IFLA_ADDRESS]) {
+    unsigned char *a = RTA_DATA(tb[IFLA_ADDRESS]);
+    int n = (int)RTA_PAYLOAD(tb[IFLA_ADDRESS]);
+    char *p = out->hwaddr;
+    size_t used = 0;
+    for (int i = 0; i < n; i++) {
+      int w = snprintf(p + used, sizeof(out->hwaddr) - used, i ? ":%02x" : "%02x", a[i]);
+      if (w <= 0 || (size_t)w >= sizeof(out->hwaddr) - used) break;
+      used += (size_t)w;
+    }
+  }
+}
+
+struct links_ctx {
+  struct rtnl_link_info *arr;
+  int n, cap;
+  int want_index;   // 0 = all
+  int failed;
+};
+
+static int links_on_msg(struct nlmsghdr *h, void *ud) {
+  struct links_ctx *ctx = ud;
+
+  if (h->nlmsg_type != RTM_NEWLINK) return 0;
+  if (ctx->n >= ctx->cap) {
+    int cap = ctx->cap ? ctx->cap * 2 : 32;
+    struct rtnl_link_info *grown = realloc(ctx->arr, sizeof(*grown) * (size_t)cap);
+    if (!grown) { ctx->failed = 1; return -1; }
+    ctx->arr = grown;
+    ctx->cap = cap;
+  }
+  if (ctx->want_index) {
+    struct ifinfomsg *ifi = NLMSG_DATA(h);
+    if ((int)ifi->ifi_index != ctx->want_index) return 0;
+  }
+  memset(&ctx->arr[ctx->n], 0, sizeof(ctx->arr[ctx->n]));
+  info_from_link(h, &ctx->arr[ctx->n]);
+  ctx->n++;
+  return ctx->want_index ? 1 : 0;
+}
+
+static int addrs_on_msg(struct nlmsghdr *h, void *ud) {
+  struct links_ctx *ctx = ud;
+  struct ifaddrmsg *ifa;
+  struct rtattr *tb[IFA_MAX + 1];
+  struct rtnl_link_info *info = NULL;
+  void *bytes;
+  char text[64];
+  int len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifa)));
+
+  if (h->nlmsg_type != RTM_NEWADDR) return 0;
+  ifa = NLMSG_DATA(h);
+  if (ifa->ifa_family != AF_INET && ifa->ifa_family != AF_INET6) return 0;
+  if (len < 0) return 0;
+  parse_rtattr(tb, IFA_MAX, IFA_RTA(ifa), len);
+
+  // IFA_LOCAL preferred on point-to-point v4.
+  bytes = tb[IFA_LOCAL] ? RTA_DATA(tb[IFA_LOCAL])
+        : (tb[IFA_ADDRESS] ? RTA_DATA(tb[IFA_ADDRESS]) : NULL);
+  if (!bytes) return 0;
+  if (!inet_ntop(ifa->ifa_family, bytes, text, sizeof(text))) return 0;
+
+  for (int i = 0; i < ctx->n; i++) {
+    if (ctx->arr[i].index == (int)ifa->ifa_index) { info = &ctx->arr[i]; break; }
+  }
+  if (!info) return 0;
+  if (info->addr_n >= RTNL_MAX_ADDR) { info->addr_truncated = 1; return 0; }
+
+  info->addrs[info->addr_n].family = ifa->ifa_family;
+  info->addrs[info->addr_n].prefixlen = ifa->ifa_prefixlen;
+  snprintf(info->addrs[info->addr_n].text,
+           sizeof(info->addrs[info->addr_n].text), "%s", text);
+  info->addr_n++;
+  return 0;
+}
+
+// Dump links, then addresses; returns ctx filled with matched state.
+static int dump_links_addrs(int want_index, struct links_ctx *ctx) {
+  struct {
+    struct nlmsghdr nh;
+    union {
+      struct ifinfomsg ifi;
+      struct rtgenmsg gen;
+    } m;
+  } req;
+  int fd, rc;
+
+  memset(ctx, 0, sizeof(*ctx));
+  ctx->want_index = want_index;
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+
+  memset(&req, 0, sizeof(req));
+  req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg));
+  req.nh.nlmsg_type = RTM_GETLINK;
+  req.nh.nlmsg_flags = NLM_F_REQUEST;
+  req.nh.nlmsg_seq = 1;
+  req.m.ifi.ifi_family = AF_UNSPEC;
+  req.m.ifi.ifi_index = (unsigned)want_index;
+  if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else if (rtnl_read(fd, links_on_msg, ctx) != 0) {
+    rc = -1;
+  } else if (ctx->want_index && ctx->n == 0) {
+    errno = ENODEV;
+    rc = -1;
+  } else {
+    memset(&req, 0, sizeof(req));
+    req.nh.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtgenmsg));
+    req.nh.nlmsg_type = RTM_GETADDR;
+    req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.nh.nlmsg_seq = 2;
+    req.m.gen.rtgen_family = AF_UNSPEC;
+    if (send(fd, &req, req.nh.nlmsg_len, 0) < 0 ||
+        rtnl_read(fd, addrs_on_msg, ctx) != 0) {
+      rc = -1;
+    } else {
+      rc = 0;
+    }
+  }
+  close(fd);
+  return rc;
+}
+
+int rtnl_link_query(const char *ifname, struct rtnl_link_info *out) {
+  struct links_ctx ctx;
+  unsigned ifindex = if_nametoindex(ifname);
+  int rc;
+
+  if (!ifindex) return -1;
+  rc = dump_links_addrs((int)ifindex, &ctx);
+  if (rc == 0 && ctx.n > 0) *out = ctx.arr[0];
+  free(ctx.arr);
+  return rc;
+}
+
+int rtnl_links_query(int (*on_link)(const struct rtnl_link_info *info, void *ud), void *ud) {
+  struct links_ctx ctx;
+  int rc = dump_links_addrs(0, &ctx);
+
+  if (ctx.failed) rc = -1;
+  for (int i = 0; rc == 0 && i < ctx.n; i++) {
+    if (on_link(&ctx.arr[i], ud) != 0) rc = -1;
+  }
+  free(ctx.arr);
+  return rc;
 }

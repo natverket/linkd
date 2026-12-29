@@ -1,15 +1,15 @@
 #!/bin/sh
 # Parse the real config grammar through the real parser objects.
 #
-# This links the actual ifaces/ports/config objects out of the build tree
-# rather than re-implementing the grammar, so it fails when the parser changes
-# behaviour rather than when a test fixture drifts.
+# This links the actual ifaces/config objects out of the build tree rather than
+# re-implementing the grammar, so it fails when the parser changes behaviour
+# rather than when a test fixture drifts.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "${HERE}/../.." && pwd)
 . "${HERE}/../helpers.sh"
 
-echo "==> test_parse: ports + interfaces, source, vlan, bridge, hooks, IPv6"
+echo "==> test_parse: interfaces, source, vlan, bridge, hooks, IPv6"
 
 BUILD_DIR=$(ensure_built "${ROOT}")
 
@@ -20,7 +20,7 @@ trap 'rm -rf "$TMPDIR"' EXIT
 # The original version hardcoded a fixed /tmp path, which two
 # concurrent runs would silently share.
 CFGDIR="${TMPDIR}/etc/network"
-mkdir -p "${CFGDIR}/interfaces.d" "${CFGDIR}/ports.d"
+mkdir -p "${CFGDIR}/interfaces.d"
 
 cat > "${CFGDIR}/interfaces" <<'EOF'
 source interfaces.d/*.cnf
@@ -56,13 +56,11 @@ cat > "${TMPDIR}/test_parse.c" <<'C'
 #include <stdlib.h>
 #include <string.h>
 #include "util/config.h"
-#include "config/ports.h"
 #include "config/ifaces.h"
 
 /* argv[1] = interfaces file, argv[2] = its directory (for `source`) */
 int main(int argc, char **argv) {
   if (argc < 3) { fprintf(stderr, "usage: test_parse <file> <dir>\n"); return 2; }
-  ports_register();
   ifaces_register();
   FILE *f = fopen(argv[1], "r");
   if (!f) { fprintf(stderr, "cannot open %s\n", argv[1]); return 2; }
@@ -100,7 +98,6 @@ C
 cc -I"${ROOT}/src" -I"${BUILD_DIR}/lib/.dep/include" -I"${BUILD_DIR}" \
   "${TMPDIR}/test_parse.c" \
   "${BUILD_DIR}/src/config/ifaces.o" \
-  "${BUILD_DIR}/src/config/ports.o" \
   "${BUILD_DIR}/src/util/config.o" \
   "${BUILD_DIR}/lib/finwo/cnfparse/src/cnfparse.o" \
   "${BUILD_DIR}/lib/finwo/buf/src/buf.o" \

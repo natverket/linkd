@@ -1,11 +1,13 @@
 #define _GNU_SOURCE
+
+#include <stddef.h>
+
 #include "cli/client.h"
 #include "registry.h"
 
-int main_ifreload(int argc, char *argv[]) {
+static int main_ifreload(int argc, const char **argv) {
   (void)argc; (void)argv;
-  const char *cmd[] = { "IFRELOAD" };
-  return linkd_call(1, cmd);
+  return linkd_call("reload", NULL);
 }
 
 __attribute__((constructor))
