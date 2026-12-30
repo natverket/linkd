@@ -227,8 +227,8 @@ struct rtnl_link_new {
 };
 
 // name matches iproute2 bond options; '-' and '_' are equivalent. "primary"
-// and "active_slave" take device names. 0 ok, -1 unknown/bad value,
-// -2 bad value, -3 device not found (errno set).
+// and "active_slave" take device names. 0 ok, -1 invalid args or unknown
+// option, -2 bad value, -3 device not found (errno set).
 int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *value);
 
 // RTM_NEWLINK CREATE|EXCL; requires name and kind.

@@ -228,10 +228,6 @@ scenario() {
   ipx 0 -6 neigh del 2001:db8:1::9 dev d0
 
   # --- ip link add/del kinds, oracle-shaped ---
-  # create the device once with system ip and once with linkd ip, deleting in
-  # between; identical normalized kernel snapshots mean identical netlink
-  # input. A second diff compares linkd's rendering with iproute2's for the
-  # same live device.
   norm_link() {
     sed -E "s/^[0-9]+: [^:]+: /N: D: /; s/([0-9a-f]{2}:){5}[0-9a-f]{2}/[MAC]/g"
   }

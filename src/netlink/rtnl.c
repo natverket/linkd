@@ -2109,9 +2109,8 @@ int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req) {
 }
 
 // ---------------------------------------------------------------------------
-// Multicast memberships: the link list lives in /proc/net/dev_mcast, the
-// inet/inet6 lists in RTM_GETMULTICAST dumps, joins go through the
-// SIOCADDMULTI/SIOCDELMULTI ioctls (all of them iproute2's own sources).
+// Multicast memberships: link list from /proc/net/dev_mcast, inet/inet6 lists
+// from RTM_GETMULTICAST, add/del via the SIOCADDMULTI/SIOCDELMULTI ioctls.
 
 struct maddr_list {
   struct rtnl_maddr_rec *arr;

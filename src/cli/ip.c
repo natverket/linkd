@@ -986,7 +986,7 @@ static int ip_addr(int argc, const char **argv) {
 
 // one route, iproute2 print_route field order for the v4/v6 unicast subset
 static void print_via(const char *addr, int gw_family) {
-  // gw_family is set only by RTA_VIA, which iproute2 always names
+  // iproute2 names the family for RTA_VIA gateways, not for RTA_GATEWAY
   if (gw_family)
     printf("via %s %s ", gw_family == AF_INET6 ? "inet6" : "inet", addr);
   else
