@@ -37,7 +37,7 @@ static int underlay_dropped(const struct linkd_iface *old, const struct linkd_if
   return 0;
 }
 
-// pass 0: stanzas sitting on a pending underlay; pass 1: the rest
+// pass 0: stanzas with pending underlay; pass 1: the rest
 static void remove_dropped_stanzas(struct linkd_iface *old) {
   struct linkd_iface *cur;
   int                 pass;

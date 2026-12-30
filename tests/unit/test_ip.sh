@@ -643,8 +643,7 @@ EOF
     echo "PASS: vxlan0 removed by the daemon link-down event"
   fi
   # --- reload: dropped stanzas, ownership rule ---
-  # teardown above deleted the devices while their stanzas stayed: a reload
-  # from the unchanged config recreates them
+  # stanzas retained, devices deleted: reload recreates
   if [ "${bond_ok}" = 1 ] && [ "${vxlan_ok}" = 1 ]; then
     reloadx 0
     ip link show bond0 >/dev/null 2>&1 || fail "reload did not re-create bond0"
