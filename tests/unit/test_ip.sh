@@ -298,6 +298,30 @@ EOF
     fail "-6 addr header must omit qdisc (iproute2 brief link shape)"
   fi
   echo "PASS: -6 addr show uses the brief header"
+  # positional dev: form confirmed against the oracle in-netns
+  norm_idx() { sed -E 's/^[0-9]+: /N: /'; }
+  ip addr show d0 | norm_idx >"${T}/pos_a"
+  "${T}/ip" addr show d0 | norm_idx >"${T}/pos_b"
+  if diff -u "${T}/pos_a" "${T}/pos_b" >"${T}/pos_d"; then
+    echo "PASS: addr show IF matches the oracle byte-for-byte"
+  else
+    cat "${T}/pos_d" >&2
+    fail "addr show positional dev differs from the oracle"
+  fi
+  ip -o addr show d0 >"${T}/pos_c"
+  "${T}/ip" -o addr show d0 >"${T}/pos_e"
+  if diff -u "${T}/pos_c" "${T}/pos_e" >"${T}/pos_d"; then
+    echo "PASS: -o addr show IF matches the oracle byte-for-byte"
+  else
+    cat "${T}/pos_d" >&2
+    fail "-o addr show positional differs from the oracle"
+  fi
+  if "${T}/ip" addr d0 >"${T}/pos_f" 2>&1; then
+    fail "ip addr IFNAME accepted; iproute2 has no such form"
+  fi
+  grep -q "unknown command" "${T}/pos_f" \
+    || fail "bare-object rejection message: $(cat "${T}/pos_f")"
+  echo "PASS: ip addr IFNAME rejected, matching iproute2 grammar"
   ipx 2 addr flush
   ipx 0 addr flush dev d0
   out=""

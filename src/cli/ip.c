@@ -35,7 +35,7 @@ static void ip_usage(FILE *f) {
     "    ip link del DEV\n"
     "    ip link set [dev] IF { up | down | mtu N | address AA | name NEW | master M | nomaster }\n"
     "    ip addr { add | del } IFADDR dev IF [label L] [scope S]\n"
-    "    ip addr show [dev IF]\n"
+    "    ip addr show [dev] IF\n"
     "    ip addr flush dev IF\n"
     "    ip route { add | del | replace | change } DEST [via [inet|inet6] GW] [dev IF] [src A] [metric N] [table T]\n"
     "        [nexthop [via [inet|inet6] GW] [dev IF] [weight N] [onlink]]...\n"
@@ -879,7 +879,11 @@ static int ip_addr_show(int argc, const char **argv) {
       argc -= 2;
       argv += 2;
     } else {
-      return usage_err("addr show");
+      // iproute2 if_ifname: the first bare token is the device
+      if (dev) return usage_err("addr show");
+      dev = argv[0];
+      argc--;
+      argv++;
     }
   }
   if (dev) {

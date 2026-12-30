@@ -89,10 +89,13 @@ daemon uses when it brings up a configured bridge or VLAN, so a device made with
 
     ip addr add IFADDR dev IF [label L] [scope S]
     ip addr del IFADDR dev IF
-    ip addr show [dev IF]
+    ip addr show [dev] IF
     ip addr flush dev IF
 
-`IFADDR` is `address[/prefixlen]`; `add` requires the prefix length. `label` and
+`IFADDR` is `address[/prefixlen]`; `add` requires the prefix length. `show`
+names its device with or without `dev`, matching iproute2; the object alone
+(`ip addr IFNAME`) is not a form iproute2 accepts, and is not accepted here
+either. `label` and
 `scope` (`global`, `site`, `link`, `host`) pass through to the kernel. `flush`
 removes every address on `dev`; `dev` is required, and there is no system-wide
 flush.
