@@ -11,14 +11,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <linux/if_arp.h>
+#include <linux/fib_rules.h>
+#include <linux/ip.h> // struct iphdr for if_tunnel.h
+#include <linux/if_tunnel.h>
 
 #include "rxi/log.h"
 
 #include "rtnl.h"
 
 #define NL_BUFSZ 8192
+
+// UAPI gaps in the host headers (values from the running kernel's uapi)
+#ifndef IFLA_VETH_INFO
+#define IFLA_VETH_INFO 1
+#endif
+#ifndef IFA_MC_USERS
+#define IFA_MC_USERS 13
+#endif
 
 static int rtnl_open(void) {
   int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
@@ -125,6 +139,18 @@ static int addattr_nested_start(struct nlmsghdr *n, int maxlen, int type) {
 static void addattr_nested_end(struct nlmsghdr *n, int start) {
   struct rtattr *rta = (struct rtattr *)((char *)n + start);
   rta->rta_len       = (char *)n + NLMSG_ALIGN(n->nlmsg_len) - (char *)rta;
+}
+
+// raw aligned bytes appended at the message tail (nest payload prefixes)
+static int addattr_raw(struct nlmsghdr *n, int maxlen, const void *data, int dlen) {
+  int pad = NLMSG_ALIGN(dlen);
+  if (NLMSG_ALIGN(n->nlmsg_len) + (unsigned)pad > (unsigned)maxlen) {
+    log_error("rtnl: addattr_raw overflow");
+    return -1;
+  }
+  memcpy((char *)n + NLMSG_ALIGN(n->nlmsg_len), data, dlen);
+  n->nlmsg_len = NLMSG_ALIGN(n->nlmsg_len) + pad;
+  return 0;
 }
 
 int rtnl_link_up(const char *ifname) {
@@ -570,6 +596,353 @@ int rtnl_bridge_del_port(const char *br, const char *port) {
 }
 
 // ---------------------------------------------------------------------------
+// Device creation: one RTM_NEWLINK + IFLA_LINKINFO builder for every kind.
+
+static const char *const bond_mode_tbl[] =
+  {"balance-rr", "active-backup", "balance-xor", "broadcast", "802.3ad", "balance-tlb", "balance-alb", NULL};
+static const char *const bond_arp_validate_tbl[] =
+  {"none", "active", "backup", "all", "filter", "filter_active", "filter_backup", NULL};
+static const char *const bond_arp_all_targets_tbl[] = {"any", "all", NULL};
+static const char *const bond_pr_reselect_tbl[]     = {"always", "better", "failure", NULL};
+static const char *const bond_fail_over_mac_tbl[]   = {"none", "active", "follow", NULL};
+static const char *const bond_xmit_hash_tbl[] =
+  {"layer2", "layer2+3", "layer3+4", "encap2+3", "encap3+4", "vlan+srcmac", NULL};
+static const char *const bond_lacp_rate_tbl[]   = {"slow", "fast", NULL};
+static const char *const bond_lacp_active_tbl[] = {"off", "on", NULL};
+static const char *const bond_ad_select_tbl[]   = {"stable", "bandwidth", "count", NULL};
+
+struct bond_opt_def {
+  const char        *name;
+  int                attr;
+  int                size;   // payload bytes
+  const char *const *values; // enum names, value = index; NULL = number
+  int                is_dev; // value is a device name
+};
+
+static const struct bond_opt_def bond_opts[] = {
+  {"mode", IFLA_BOND_MODE, 1, bond_mode_tbl, 0},
+  {"active_slave", IFLA_BOND_ACTIVE_SLAVE, 4, NULL, 1},
+  {"primary", IFLA_BOND_PRIMARY, 4, NULL, 1},
+  {"miimon", IFLA_BOND_MIIMON, 4, NULL, 0},
+  {"updelay", IFLA_BOND_UPDELAY, 4, NULL, 0},
+  {"downdelay", IFLA_BOND_DOWNDELAY, 4, NULL, 0},
+  {"peer_notify_delay", IFLA_BOND_PEER_NOTIF_DELAY, 4, NULL, 0},
+  {"use_carrier", IFLA_BOND_USE_CARRIER, 1, NULL, 0},
+  {"arp_interval", IFLA_BOND_ARP_INTERVAL, 4, NULL, 0},
+  {"arp_validate", IFLA_BOND_ARP_VALIDATE, 4, bond_arp_validate_tbl, 0},
+  {"arp_all_targets", IFLA_BOND_ARP_ALL_TARGETS, 4, bond_arp_all_targets_tbl, 0},
+  {"arp_missed_max", IFLA_BOND_MISSED_MAX, 1, NULL, 0},
+  {"primary_reselect", IFLA_BOND_PRIMARY_RESELECT, 1, bond_pr_reselect_tbl, 0},
+  {"fail_over_mac", IFLA_BOND_FAIL_OVER_MAC, 1, bond_fail_over_mac_tbl, 0},
+  {"xmit_hash_policy", IFLA_BOND_XMIT_HASH_POLICY, 1, bond_xmit_hash_tbl, 0},
+  {"resend_igmp", IFLA_BOND_RESEND_IGMP, 4, NULL, 0},
+  {"num_grat_arp", IFLA_BOND_NUM_PEER_NOTIF, 1, NULL, 0},
+  {"num_unsol_na", IFLA_BOND_NUM_PEER_NOTIF, 1, NULL, 0},
+  {"all_slaves_active", IFLA_BOND_ALL_SLAVES_ACTIVE, 1, NULL, 0},
+  {"min_links", IFLA_BOND_MIN_LINKS, 4, NULL, 0},
+  {"lp_interval", IFLA_BOND_LP_INTERVAL, 4, NULL, 0},
+  {"packets_per_slave", IFLA_BOND_PACKETS_PER_SLAVE, 4, NULL, 0},
+  {"lacp_rate", IFLA_BOND_AD_LACP_RATE, 1, bond_lacp_rate_tbl, 0},
+  {"lacp_active", IFLA_BOND_AD_LACP_ACTIVE, 1, bond_lacp_active_tbl, 0},
+  {"ad_select", IFLA_BOND_AD_SELECT, 1, bond_ad_select_tbl, 0},
+  {"ad_actor_sys_prio", IFLA_BOND_AD_ACTOR_SYS_PRIO, 2, NULL, 0},
+  {"ad_user_port_key", IFLA_BOND_AD_USER_PORT_KEY, 2, NULL, 0},
+  {"tlb_dynamic_lb", IFLA_BOND_TLB_DYNAMIC_LB, 1, NULL, 0},
+  {"coupled_control", IFLA_BOND_COUPLED_CONTROL, 1, bond_lacp_active_tbl, 0},
+};
+
+// '-' and '_' interchangeable so ifupdown `bond-x` names match iproute2 opts
+static int bond_name_eq(const char *a, const char *b) {
+  for (; *a && *b; a++, b++) {
+    char ca = (*a == '-') ? '_' : *a;
+    char cb = (*b == '-') ? '_' : *b;
+    if (ca != cb) return 0;
+  }
+  return *a == *b;
+}
+
+static int enum_value(const char *const *names, const char *value, uint32_t *out) {
+  for (int i = 0; names[i]; i++) {
+    if (!strcmp(names[i], value)) {
+      *out = (uint32_t)i;
+      return 0;
+    }
+  }
+  return -1;
+}
+
+int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *value) {
+  const struct bond_opt_def *def = NULL;
+
+  if (!cfg || !name || !value || cfg->bond_n >= RTNL_BOND_MAX_OPTS) {
+    errno = EINVAL;
+    return -1;
+  }
+  for (size_t i = 0; i < sizeof(bond_opts) / sizeof(bond_opts[0]); i++) {
+    if (bond_name_eq(bond_opts[i].name, name)) {
+      def = &bond_opts[i];
+      break;
+    }
+  }
+  if (!def) {
+    log_error("rtnl: bond: unknown option %s", name);
+    errno = EINVAL;
+    return -1;
+  }
+
+  uint32_t v;
+  if (def->is_dev) {
+    unsigned idx = if_nametoindex(value);
+    if (!idx) {
+      log_error("rtnl: bond option %s: device %s not found", name, value);
+      return -3;
+    }
+    v = idx;
+  } else {
+    char         *end;
+    unsigned long n = strtoul(value, &end, 0);
+    if (*end) {
+      if (!def->values || enum_value(def->values, value, &v) != 0) {
+        log_error("rtnl: bond option %s: bad value %s", name, value);
+        errno = EINVAL;
+        return -2;
+      }
+    } else {
+      v = (uint32_t)n;
+    }
+    if (def->size < 4 && v > (0xffffffffu >> (32 - def->size * 8))) {
+      errno = ERANGE;
+      return -2;
+    }
+  }
+
+  cfg->bond[cfg->bond_n].attr = def->attr;
+  cfg->bond[cfg->bond_n].size = def->size;
+  cfg->bond[cfg->bond_n].val  = v;
+  cfg->bond_n++;
+  return 0;
+}
+
+static int linkinfo_fill_vxlan(struct nlmsghdr *nh, int maxlen, const struct rtnl_link_new *cfg) {
+  int nest = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+  if (nest < 0) return -1;
+  uint32_t id = (uint32_t)cfg->vxlan_id;
+  addattr_l(nh, maxlen, IFLA_VXLAN_ID, &id, sizeof(id));
+  if (cfg->vxlan_remote) {
+    struct in_addr  a4;
+    struct in6_addr a6;
+    if (inet_pton(AF_INET, cfg->vxlan_remote, &a4) == 1)
+      addattr_l(nh, maxlen, IFLA_VXLAN_GROUP, &a4, sizeof(a4));
+    else if (inet_pton(AF_INET6, cfg->vxlan_remote, &a6) == 1)
+      addattr_l(nh, maxlen, IFLA_VXLAN_GROUP6, &a6, sizeof(a6));
+    else {
+      errno = EINVAL;
+      return -1;
+    }
+  }
+  if (cfg->vxlan_local) {
+    struct in_addr  a4;
+    struct in6_addr a6;
+    if (inet_pton(AF_INET, cfg->vxlan_local, &a4) == 1)
+      addattr_l(nh, maxlen, IFLA_VXLAN_LOCAL, &a4, sizeof(a4));
+    else if (inet_pton(AF_INET6, cfg->vxlan_local, &a6) == 1)
+      addattr_l(nh, maxlen, IFLA_VXLAN_LOCAL6, &a6, sizeof(a6));
+    else {
+      errno = EINVAL;
+      return -1;
+    }
+  }
+  if (cfg->vxlan_dev) {
+    unsigned idx = if_nametoindex(cfg->vxlan_dev);
+    if (!idx) return -1;
+    addattr_l(nh, maxlen, IFLA_VXLAN_LINK, &idx, sizeof(idx));
+  }
+  if (cfg->vxlan_port) {
+    uint16_t p = htons(cfg->vxlan_port);
+    addattr_l(nh, maxlen, IFLA_VXLAN_PORT, &p, sizeof(p));
+  }
+  if (cfg->vxlan_ttl >= 0) {
+    uint8_t t = (uint8_t)cfg->vxlan_ttl;
+    addattr_l(nh, maxlen, IFLA_VXLAN_TTL, &t, sizeof(t));
+  }
+  if (cfg->vxlan_tos >= 0) {
+    uint8_t t = (uint8_t)cfg->vxlan_tos;
+    addattr_l(nh, maxlen, IFLA_VXLAN_TOS, &t, sizeof(t));
+  }
+  if (cfg->vxlan_learning >= 0) {
+    uint8_t l = (uint8_t)(cfg->vxlan_learning != 0);
+    addattr_l(nh, maxlen, IFLA_VXLAN_LEARNING, &l, sizeof(l));
+  }
+  if (cfg->vxlan_ageing) addattr_l(nh, maxlen, IFLA_VXLAN_AGEING, &cfg->vxlan_ageing, sizeof(cfg->vxlan_ageing));
+  addattr_nested_end(nh, nest);
+  return 0;
+}
+
+static int linkinfo_fill_tunnel(struct nlmsghdr *nh, int maxlen, const struct rtnl_link_new *cfg) {
+  int nest = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+  if (nest < 0) return -1;
+  if (cfg->link) {
+    unsigned idx = if_nametoindex(cfg->link);
+    if (!idx) return -1;
+    addattr_l(nh, maxlen, IFLA_IPTUN_LINK, &idx, sizeof(idx));
+  }
+  if (cfg->tunnel_local) {
+    struct in_addr a4;
+    if (inet_pton(AF_INET, cfg->tunnel_local, &a4) != 1) {
+      errno = EINVAL;
+      return -1;
+    }
+    addattr_l(nh, maxlen, IFLA_IPTUN_LOCAL, &a4, sizeof(a4));
+  }
+  if (cfg->tunnel_remote) {
+    struct in_addr a4;
+    if (inet_pton(AF_INET, cfg->tunnel_remote, &a4) != 1) {
+      errno = EINVAL;
+      return -1;
+    }
+    addattr_l(nh, maxlen, IFLA_IPTUN_REMOTE, &a4, sizeof(a4));
+  }
+  if (cfg->tunnel_ttl >= 0) {
+    uint8_t t = (uint8_t)cfg->tunnel_ttl;
+    addattr_l(nh, maxlen, IFLA_IPTUN_TTL, &t, sizeof(t));
+  }
+  if (cfg->tunnel_tos >= 0) {
+    uint8_t t = (uint8_t)cfg->tunnel_tos;
+    addattr_l(nh, maxlen, IFLA_IPTUN_TOS, &t, sizeof(t));
+  }
+  addattr_nested_end(nh, nest);
+  return 0;
+}
+
+static int linkinfo_fill(struct nlmsghdr *nh, int maxlen, const struct rtnl_link_new *cfg) {
+  int nest = addattr_nested_start(nh, maxlen, IFLA_LINKINFO);
+  if (nest < 0) return -1;
+  addattr_l(nh, maxlen, IFLA_INFO_KIND, cfg->kind, (int)strlen(cfg->kind) + 1);
+
+  if (!strcmp(cfg->kind, "veth") && cfg->veth_peer) {
+    int n2 = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+    if (n2 < 0) return -1;
+    int n3 = addattr_nested_start(nh, maxlen, IFLA_VETH_INFO);
+    if (n3 < 0) return -1;
+    struct ifinfomsg pim = {.ifi_family = AF_UNSPEC};
+    if (addattr_raw(nh, maxlen, &pim, (int)sizeof(pim)) != 0) return -1;
+    addattr_l(nh, maxlen, IFLA_IFNAME, cfg->veth_peer, (int)strlen(cfg->veth_peer) + 1);
+    addattr_nested_end(nh, n3);
+    addattr_nested_end(nh, n2);
+  } else if (!strcmp(cfg->kind, "vlan")) {
+    int n2 = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+    if (n2 < 0) return -1;
+    uint16_t id = (uint16_t)cfg->vlan_id;
+    addattr_l(nh, maxlen, IFLA_VLAN_ID, &id, sizeof(id));
+    addattr_nested_end(nh, n2);
+  } else if (!strcmp(cfg->kind, "macvlan") && cfg->macvlan_mode) {
+    int n2 = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+    if (n2 < 0) return -1;
+    addattr_l(nh, maxlen, IFLA_MACVLAN_MODE, &cfg->macvlan_mode, sizeof(cfg->macvlan_mode));
+    addattr_nested_end(nh, n2);
+  } else if (!strcmp(cfg->kind, "vrf")) {
+    int n2 = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+    if (n2 < 0) return -1;
+    addattr_l(nh, maxlen, IFLA_VRF_TABLE, &cfg->vrf_table, sizeof(cfg->vrf_table));
+    addattr_nested_end(nh, n2);
+  } else if (!strcmp(cfg->kind, "bridge") && cfg->bridge_vlan_filtering >= 0) {
+    int n2 = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+    if (n2 < 0) return -1;
+    uint8_t vf = (uint8_t)(cfg->bridge_vlan_filtering != 0);
+    addattr_l(nh, maxlen, IFLA_BR_VLAN_FILTERING, &vf, sizeof(vf));
+    addattr_nested_end(nh, n2);
+  } else if (!strcmp(cfg->kind, "bond") && cfg->bond_n > 0) {
+    int n2 = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
+    if (n2 < 0) return -1;
+    for (int i = 0; i < cfg->bond_n; i++)
+      addattr_l(nh, maxlen, cfg->bond[i].attr, &cfg->bond[i].val, cfg->bond[i].size);
+    addattr_nested_end(nh, n2);
+  } else if (!strcmp(cfg->kind, "vxlan")) {
+    if (cfg->vxlan_id < 0) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (linkinfo_fill_vxlan(nh, maxlen, cfg) != 0) return -1;
+  } else if (!strcmp(cfg->kind, "gre") || !strcmp(cfg->kind, "gretap")) {
+    if (linkinfo_fill_tunnel(nh, maxlen, cfg) != 0) return -1;
+  }
+
+  addattr_nested_end(nh, nest);
+  return 0;
+}
+
+int rtnl_link_add(const struct rtnl_link_new *cfg) {
+  char              buf[NL_BUFSZ];
+  struct nlmsghdr  *nh = (struct nlmsghdr *)buf;
+  struct ifinfomsg *ifi;
+
+  if (!cfg || !cfg->name || !cfg->kind) {
+    errno = EINVAL;
+    return -1;
+  }
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len   = NLMSG_LENGTH(sizeof(*ifi));
+  nh->nlmsg_type  = RTM_NEWLINK;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
+  ifi             = NLMSG_DATA(nh);
+  ifi->ifi_family = AF_UNSPEC;
+  addattr_l(nh, sizeof(buf), IFLA_IFNAME, cfg->name, (int)strlen(cfg->name) + 1);
+  // vlan and macvlan take the parent at top level; vxlan and the tunnels
+  // carry their underlay inside kind data
+  if (cfg->link && (!strcmp(cfg->kind, "vlan") || !strcmp(cfg->kind, "macvlan"))) {
+    unsigned idx = if_nametoindex(cfg->link);
+    if (!idx) return -1;
+    addattr_l(nh, sizeof(buf), IFLA_LINK, &idx, sizeof(idx));
+  }
+  if (cfg->mtu) addattr_l(nh, sizeof(buf), IFLA_MTU, &cfg->mtu, sizeof(cfg->mtu));
+  if (linkinfo_fill(nh, sizeof(buf), cfg) != 0) return -1;
+  return rtnl_talk_ex(nh, 0);
+}
+
+int rtnl_link_del(const char *name) {
+  unsigned          ifindex = if_nametoindex(name);
+  char              buf[NL_BUFSZ];
+  struct nlmsghdr  *nh = (struct nlmsghdr *)buf;
+  struct ifinfomsg *ifi;
+
+  if (!ifindex) return -1;
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len   = NLMSG_LENGTH(sizeof(*ifi));
+  nh->nlmsg_type  = RTM_DELLINK;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  ifi             = NLMSG_DATA(nh);
+  ifi->ifi_family = AF_UNSPEC;
+  ifi->ifi_index  = ifindex;
+  return rtnl_talk_ex(nh, 0);
+}
+
+int rtnl_link_set_master(const char *dev, const char *master) {
+  unsigned          ifindex = if_nametoindex(dev);
+  unsigned          midx    = 0;
+  char              buf[NL_BUFSZ];
+  struct nlmsghdr  *nh = (struct nlmsghdr *)buf;
+  struct ifinfomsg *ifi;
+
+  if (!ifindex) return -1;
+  if (master) {
+    midx = if_nametoindex(master);
+    if (!midx) {
+      errno = ENODEV;
+      return -1;
+    }
+  }
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len   = NLMSG_LENGTH(sizeof(*ifi));
+  nh->nlmsg_type  = RTM_NEWLINK;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  ifi             = NLMSG_DATA(nh);
+  ifi->ifi_family = AF_UNSPEC;
+  ifi->ifi_index  = ifindex;
+  addattr_l(nh, sizeof(buf), IFLA_MASTER, &midx, sizeof(midx));
+  return rtnl_talk_ex(nh, 0);
+}
+
+// ---------------------------------------------------------------------------
 // Read path for the query tools.
 
 #define QUERY_BUFSZ (32 * 1024)
@@ -626,6 +999,21 @@ static void lladdr_to_text(const unsigned char *a, int n, char *out, size_t len)
   }
 }
 
+// tunnel hw types carry endpoints, not macs: iproute2 prints them as addresses
+static void link_lladdr_to_text(int arptype, const unsigned char *a, int n, char *out, size_t len) {
+  if ((arptype == ARPHRD_IPGRE || arptype == ARPHRD_TUNNEL || arptype == ARPHRD_SIT) && n == 4) {
+    out[0] = '\0';
+    inet_ntop(AF_INET, a, out, (socklen_t)len);
+    return;
+  }
+  if (arptype == ARPHRD_IP6GRE && n == 16) {
+    out[0] = '\0';
+    inet_ntop(AF_INET6, a, out, (socklen_t)len);
+    return;
+  }
+  lladdr_to_text(a, n, out, len);
+}
+
 static void info_from_link(struct nlmsghdr *h, struct rtnl_link_info *out) {
   struct ifinfomsg *ifi = NLMSG_DATA(h);
   struct rtattr    *tb[IFLA_MAX + 1];
@@ -642,9 +1030,16 @@ static void info_from_link(struct nlmsghdr *h, struct rtnl_link_info *out) {
   if (tb[IFLA_IFNAME]) snprintf(out->name, sizeof(out->name), "%s", (char *)RTA_DATA(tb[IFLA_IFNAME]));
   if (tb[IFLA_MTU]) memcpy(&out->mtu, RTA_DATA(tb[IFLA_MTU]), sizeof(int));
   if (tb[IFLA_ADDRESS])
-    lladdr_to_text(RTA_DATA(tb[IFLA_ADDRESS]), (int)RTA_PAYLOAD(tb[IFLA_ADDRESS]), out->hwaddr, sizeof(out->hwaddr));
+    link_lladdr_to_text(
+      out->type,
+      RTA_DATA(tb[IFLA_ADDRESS]),
+      (int)RTA_PAYLOAD(tb[IFLA_ADDRESS]),
+      out->hwaddr,
+      sizeof(out->hwaddr)
+    );
   if (tb[IFLA_BROADCAST])
-    lladdr_to_text(
+    link_lladdr_to_text(
+      out->type,
       RTA_DATA(tb[IFLA_BROADCAST]),
       (int)RTA_PAYLOAD(tb[IFLA_BROADCAST]),
       out->broadcast,
@@ -653,7 +1048,10 @@ static void info_from_link(struct nlmsghdr *h, struct rtnl_link_info *out) {
   if (tb[IFLA_TXQLEN]) memcpy(&out->txq_len, RTA_DATA(tb[IFLA_TXQLEN]), sizeof(out->txq_len));
   if (tb[IFLA_GROUP]) memcpy(&out->group, RTA_DATA(tb[IFLA_GROUP]), sizeof(out->group));
   if (tb[IFLA_MASTER]) memcpy(&out->master_if, RTA_DATA(tb[IFLA_MASTER]), sizeof(out->master_if));
-  if (tb[IFLA_LINK]) memcpy(&out->link_if, RTA_DATA(tb[IFLA_LINK]), sizeof(out->link_if));
+  if (tb[IFLA_LINK]) {
+    memcpy(&out->link_if, RTA_DATA(tb[IFLA_LINK]), sizeof(out->link_if));
+    out->link_present = 1;
+  }
   if (tb[IFLA_OPERSTATE]) out->operstate = (int)*(unsigned char *)RTA_DATA(tb[IFLA_OPERSTATE]);
   if (tb[IFLA_LINKMODE]) out->linkmode = (int)*(unsigned char *)RTA_DATA(tb[IFLA_LINKMODE]);
   if (tb[IFLA_QDISC]) snprintf(out->qdisc, sizeof(out->qdisc), "%s", (char *)RTA_DATA(tb[IFLA_QDISC]));
@@ -1080,10 +1478,75 @@ static int route_default_scope(int cmd, int family, const struct rtnl_route_req 
     return RT_SCOPE_LINK;
   case RTN_UNICAST:
     if (cmd == RTM_DELROUTE) return RT_SCOPE_NOWHERE;
-    return req->via ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
+    if (req->via) return RT_SCOPE_UNIVERSE;
+    for (int i = 0; i < req->nh_n; i++) {
+      if (req->nh[i].via) return RT_SCOPE_UNIVERSE;
+    }
+    return RT_SCOPE_LINK;
   default:
     return RT_SCOPE_UNIVERSE;
   }
+}
+
+// how: 0 add, 1 replace, 2 change, 3 del
+// appends an RTA_MULTIPATH attribute: consecutive rtnexthop records, each
+// aligned, carrying RTA_GATEWAY or RTA_VIA
+static int route_multipath_attr(struct nlmsghdr *nh, int maxlen, const struct rtnl_route_req *req) {
+  char              mp[NL_BUFSZ];
+  struct rtattr    *rta = (struct rtattr *)mp;
+  struct rtnexthop *rtnh;
+  int               fam = req->family;
+
+  rta->rta_type = RTA_MULTIPATH;
+  rta->rta_len  = RTA_LENGTH(0);
+  rtnh          = (struct rtnexthop *)RTA_DATA(rta);
+
+  for (int i = 0; i < req->nh_n; i++) {
+    const struct rtnl_route_nh *n = &req->nh[i];
+    unsigned char               abytes[16];
+    unsigned                    idx = 0;
+    int                         af  = fam, pl, alen;
+
+    memset(rtnh, 0, sizeof(*rtnh));
+    rtnh->rtnh_len = sizeof(*rtnh);
+    if (n->dev) {
+      idx = if_nametoindex(n->dev);
+      if (!idx) return -1;
+    }
+    rtnh->rtnh_ifindex = (short)idx;
+    rtnh->rtnh_hops    = (unsigned char)(n->weight > 0 ? n->weight - 1 : 0);
+    if (n->onlink) rtnh->rtnh_flags |= RTNH_F_ONLINK;
+
+    if (n->via) {
+      if (parse_addr(n->via, NULL, &af, abytes, &pl) != 0) {
+        errno = EINVAL;
+        return -1;
+      }
+      if (n->via_family && n->via_family != af) {
+        errno = EINVAL;
+        return -1;
+      }
+      alen = af == AF_INET ? 4 : 16;
+      if (af == fam) {
+        struct rtattr *a = (struct rtattr *)(((char *)rtnh) + RTA_ALIGN(rtnh->rtnh_len));
+        a->rta_type      = RTA_GATEWAY;
+        a->rta_len       = RTA_LENGTH(alen);
+        memcpy(RTA_DATA(a), abytes, alen);
+        rtnh->rtnh_len += RTA_LENGTH(alen);
+      } else {
+        struct rtattr *a = (struct rtattr *)(((char *)rtnh) + RTA_ALIGN(rtnh->rtnh_len));
+        unsigned short v = (unsigned short)af;
+        a->rta_type      = RTA_VIA;
+        a->rta_len       = RTA_LENGTH(alen + 2);
+        memcpy(RTA_DATA(a), &v, sizeof(v));
+        memcpy((char *)RTA_DATA(a) + 2, abytes, alen);
+        rtnh->rtnh_len += RTA_LENGTH(alen + 2);
+      }
+    }
+    rta->rta_len += NLMSG_ALIGN(rtnh->rtnh_len);
+    rtnh = (struct rtnexthop *)(((char *)rtnh) + NLMSG_ALIGN(rtnh->rtnh_len));
+  }
+  return addattr_l(nh, maxlen, RTA_MULTIPATH, RTA_DATA(rta), RTA_PAYLOAD(rta));
 }
 
 int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
@@ -1095,6 +1558,8 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
   int              dst_len = req->dst_len;
   int              alen, f, pl;
   unsigned         ifindex = 0;
+  int              via_via = 0; // via needs RTA_VIA (cross-family)
+  int              vfam    = 0;
 
   if (family != AF_INET && family != AF_INET6) {
     errno = EAFNOSUPPORT;
@@ -1112,9 +1577,21 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
     dst_len = 0;
   }
   if (req->via) {
-    if (parse_addr(req->via, NULL, &f, gw, &pl) != 0 || f != family) {
+    if (parse_addr(req->via, NULL, &f, gw, &pl) != 0) {
       errno = EINVAL;
       return -1;
+    }
+    if (req->via_family && req->via_family != f) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (f != family) {
+      if (!req->via_family) {
+        errno = EINVAL; // implicit cross-family gateway is rejected
+        return -1;
+      }
+      via_via = 1;
+      vfam    = f;
     }
   }
   if (req->src) {
@@ -1126,6 +1603,10 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
   if (req->dev) {
     ifindex = if_nametoindex(req->dev);
     if (!ifindex) return -1;
+  }
+  if (req->nh_n > RTNL_MAX_NH) {
+    errno = EINVAL;
+    return -1;
   }
 
   memset(buf, 0, sizeof(buf));
@@ -1140,9 +1621,21 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
   rtm->rtm_type     = (unsigned char)(req->type ? req->type : RTN_UNICAST);
   rtm_fill_table(nh, sizeof(buf), rtm, req->table);
   if (dst_len > 0) addattr_l(nh, sizeof(buf), RTA_DST, dst, alen);
-  if (req->via) addattr_l(nh, sizeof(buf), RTA_GATEWAY, gw, alen);
-  if (ifindex) addattr_l(nh, sizeof(buf), RTA_OIF, &ifindex, sizeof(ifindex));
-  if (req->src) addattr_l(nh, sizeof(buf), RTA_PREFSRC, src, alen);
+  if (req->nh_n > 0) {
+    if (route_multipath_attr(nh, sizeof(buf), req) != 0) return -1;
+  } else {
+    if (req->via && via_via) {
+      unsigned short vf = (unsigned short)vfam;
+      char           vb[18];
+      memcpy(vb, &vf, sizeof(vf));
+      memcpy(vb + 2, gw, alen);
+      addattr_l(nh, sizeof(buf), RTA_VIA, vb, alen + 2);
+    } else if (req->via) {
+      addattr_l(nh, sizeof(buf), RTA_GATEWAY, gw, alen);
+    }
+    if (ifindex) addattr_l(nh, sizeof(buf), RTA_OIF, &ifindex, sizeof(ifindex));
+    if (req->src) addattr_l(nh, sizeof(buf), RTA_PREFSRC, src, alen);
+  }
   if (req->metric >= 0) {
     uint32_t m = (uint32_t)req->metric;
     addattr_l(nh, sizeof(buf), RTA_PRIORITY, &m, sizeof(m));
@@ -1156,6 +1649,20 @@ static unsigned int route_table_of_msg(struct rtmsg *rtm, struct rtattr **tb) {
     memcpy(&table, RTA_DATA(tb[RTA_TABLE]), sizeof(table));
   }
   return table;
+}
+
+// RTA_VIA payload: [u16 family][address]
+static void rta_via_to_text(struct rtattr *rta, char *out, size_t len, int *family) {
+  int n = (int)RTA_PAYLOAD(rta);
+
+  out[0]  = '\0';
+  *family = 0;
+  if (n < 2) return;
+  unsigned short fam;
+  memcpy(&fam, RTA_DATA(rta), sizeof(fam));
+  if ((fam == AF_INET && n < 6) || (fam == AF_INET6 && n < 18)) return;
+  addr_to_text((int)fam, (const unsigned char *)RTA_DATA(rta) + 2, out, len);
+  *family = (int)fam;
 }
 
 static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
@@ -1187,6 +1694,7 @@ static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
     if (tb[RTA_GATEWAY]) addr_to_text(rec->family, RTA_DATA(tb[RTA_GATEWAY]), rec->gateway, sizeof(rec->gateway));
     if (tb[RTA_PREFSRC]) addr_to_text(rec->family, RTA_DATA(tb[RTA_PREFSRC]), rec->prefsrc, sizeof(rec->prefsrc));
   }
+  if (tb[RTA_VIA]) rta_via_to_text(tb[RTA_VIA], rec->gateway, sizeof(rec->gateway), &rec->gw_family);
   if (tb[RTA_OIF] && RTA_PAYLOAD(tb[RTA_OIF]) >= (int)sizeof(rec->oif))
     memcpy(&rec->oif, RTA_DATA(tb[RTA_OIF]), sizeof(rec->oif));
   if (tb[RTA_PRIORITY] && RTA_PAYLOAD(tb[RTA_PRIORITY]) >= 4) {
@@ -1214,6 +1722,7 @@ static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
       parse_rtattr(ntb, RTA_MAX, RTNH_DATA(nhp), nhp->rtnh_len - (int)sizeof(*nhp));
       if (alen && ntb[RTA_GATEWAY])
         addr_to_text(rec->family, RTA_DATA(ntb[RTA_GATEWAY]), out->gateway, sizeof(out->gateway));
+      if (ntb[RTA_VIA]) rta_via_to_text(ntb[RTA_VIA], out->gateway, sizeof(out->gateway), &out->gw_family);
       out->oif    = nhp->rtnh_ifindex;
       out->weight = (unsigned int)nhp->rtnh_hops + 1;
       out->onlink = (nhp->rtnh_flags & RTNH_F_ONLINK) ? 1 : 0;
@@ -1431,4 +1940,331 @@ int rtnl_neigh_modify(int cmd, int flags, const char *dev, const char *dst, cons
   addattr_l(nh, sizeof(buf), NDA_DST, dbytes, alen);
   if (llen) addattr_l(nh, sizeof(buf), NDA_LLADDR, lbytes, llen);
   return rtnl_talk_ex(nh, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Policy routing rules.
+
+static void rule_rec_from_msg(struct nlmsghdr *h, struct rtnl_rule_rec *rec) {
+  struct fib_rule_hdr *frh = NLMSG_DATA(h);
+  struct rtattr       *tb[FRA_MAX + 1];
+  int                  len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*frh)));
+  int                  alen;
+
+  memset(rec, 0, sizeof(*rec));
+  rec->proto = -1;
+  if (len < 0) return;
+  parse_rtattr(tb, FRA_MAX, RTM_RTA(frh), len);
+
+  rec->family  = frh->family;
+  rec->action  = frh->action;
+  rec->flags   = frh->flags;
+  rec->src_len = frh->src_len;
+  rec->dst_len = frh->dst_len;
+  rec->table   = frh->table;
+  alen         = rec->family == AF_INET ? 4 : rec->family == AF_INET6 ? 16 : 0;
+  if (alen && tb[FRA_SRC]) addr_to_text(rec->family, RTA_DATA(tb[FRA_SRC]), rec->src, sizeof(rec->src));
+  if (alen && tb[FRA_DST]) addr_to_text(rec->family, RTA_DATA(tb[FRA_DST]), rec->dst, sizeof(rec->dst));
+  if (tb[FRA_PRIORITY] && RTA_PAYLOAD(tb[FRA_PRIORITY]) >= 4) memcpy(&rec->priority, RTA_DATA(tb[FRA_PRIORITY]), 4);
+  if (tb[FRA_TABLE] && RTA_PAYLOAD(tb[FRA_TABLE]) >= 4) memcpy(&rec->table, RTA_DATA(tb[FRA_TABLE]), 4);
+  if (tb[FRA_IIFNAME]) snprintf(rec->iif, sizeof(rec->iif), "%s", (char *)RTA_DATA(tb[FRA_IIFNAME]));
+  if (tb[FRA_OIFNAME]) snprintf(rec->oif, sizeof(rec->oif), "%s", (char *)RTA_DATA(tb[FRA_OIFNAME]));
+  if (tb[FRA_L3MDEV]) rec->l3mdev = (int)*(unsigned char *)RTA_DATA(tb[FRA_L3MDEV]) != 0;
+  if (tb[FRA_PROTOCOL]) rec->proto = (int)*(unsigned char *)RTA_DATA(tb[FRA_PROTOCOL]);
+  if (tb[FRA_FWMARK] && RTA_PAYLOAD(tb[FRA_FWMARK]) >= 4) {
+    memcpy(&rec->fwmark, RTA_DATA(tb[FRA_FWMARK]), 4);
+    rec->has_fwmark = 1;
+  }
+  if (tb[FRA_FWMASK] && RTA_PAYLOAD(tb[FRA_FWMASK]) >= 4) {
+    memcpy(&rec->fwmask, RTA_DATA(tb[FRA_FWMASK]), 4);
+    rec->has_fwmask = 1;
+  }
+}
+
+struct rule_walk {
+  int (*cb)(const struct rtnl_rule_rec *, void *);
+  void *ud;
+};
+
+static int rule_walk_msg(struct nlmsghdr *h, void *ud) {
+  struct rule_walk    *w = ud;
+  struct rtnl_rule_rec rec;
+
+  if (h->nlmsg_type != RTM_NEWRULE) return 0;
+  rule_rec_from_msg(h, &rec);
+  return w->cb(&rec, w->ud);
+}
+
+int rtnl_rule_dump(int family, int (*on_rule)(const struct rtnl_rule_rec *, void *), void *ud) {
+  struct {
+    struct nlmsghdr nh;
+    struct rtgenmsg gen;
+  } req;
+  struct rule_walk w = {on_rule, ud};
+  int              fd, rc;
+
+  memset(&req, 0, sizeof(req));
+  req.nh.nlmsg_len     = NLMSG_LENGTH(sizeof(req.gen));
+  req.nh.nlmsg_type    = RTM_GETRULE;
+  req.nh.nlmsg_flags   = NLM_F_REQUEST | NLM_F_DUMP;
+  req.nh.nlmsg_seq     = 1;
+  req.gen.rtgen_family = (unsigned char)family;
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+  if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else {
+    rc = rtnl_read(fd, rule_walk_msg, &w);
+  }
+  close(fd);
+  return rc;
+}
+
+static int rule_add_prefix(
+  struct nlmsghdr *nh,
+  int              maxlen,
+  int              type,
+  int              family,
+  const char      *pfx,
+  unsigned char   *bytebuf,
+  unsigned char   *len_out
+) {
+  int f, pl, bytelen;
+
+  if (parse_addr(pfx, NULL, &f, bytebuf, &pl) != 0 || f != family) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (pl < 0 || pl > (family == AF_INET ? 32 : 128)) {
+    errno = EINVAL;
+    return -1;
+  }
+  bytelen = (pl + 7) / 8;
+  if (bytelen > 0 && addattr_l(nh, maxlen, type, bytebuf, bytelen) != 0) return -1;
+  *len_out = (unsigned char)pl;
+  return 0;
+}
+
+int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req) {
+  char                 buf[NL_BUFSZ];
+  struct nlmsghdr     *nh = (struct nlmsghdr *)buf;
+  struct fib_rule_hdr *frh;
+  unsigned char        pbytes[16];
+  int                  rc = 0;
+
+  if (req->family != AF_INET && req->family != AF_INET6) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len   = NLMSG_LENGTH(sizeof(*frh));
+  nh->nlmsg_type  = cmd;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;
+  frh             = NLMSG_DATA(nh);
+  frh->family     = (unsigned char)req->family;
+  frh->action     = (unsigned char)(req->action ? req->action : FR_ACT_TO_TBL);
+  if (req->invert) frh->flags |= FIB_RULE_INVERT;
+
+  if (req->from && strcmp(req->from, "all")) {
+    rc = rule_add_prefix(nh, sizeof(buf), FRA_SRC, req->family, req->from, pbytes, &frh->src_len);
+  }
+  if (rc == 0 && req->to && strcmp(req->to, "all")) {
+    rc = rule_add_prefix(nh, sizeof(buf), FRA_DST, req->family, req->to, pbytes, &frh->dst_len);
+  }
+  if (rc == 0 && req->iif) addattr_l(nh, sizeof(buf), FRA_IIFNAME, req->iif, (int)strlen(req->iif) + 1);
+  if (rc == 0 && req->oif) addattr_l(nh, sizeof(buf), FRA_OIFNAME, req->oif, (int)strlen(req->oif) + 1);
+  if (rc == 0 && req->priority >= 0) {
+    uint32_t p = (uint32_t)req->priority;
+    addattr_l(nh, sizeof(buf), FRA_PRIORITY, &p, sizeof(p));
+  }
+  if (rc == 0 && req->has_fwmark) addattr_l(nh, sizeof(buf), FRA_FWMARK, &req->fwmark, sizeof(req->fwmark));
+  if (rc == 0 && req->has_fwmask) addattr_l(nh, sizeof(buf), FRA_FWMASK, &req->fwmask, sizeof(req->fwmask));
+  if (rc == 0 && req->has_table) {
+    if (req->table < 256) {
+      frh->table = (unsigned char)req->table;
+    } else {
+      frh->table = RT_TABLE_UNSPEC;
+      addattr_l(nh, sizeof(buf), FRA_TABLE, &req->table, sizeof(req->table));
+    }
+  }
+  if (rc != 0) return -1;
+  return rtnl_talk_ex(nh, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Multicast memberships: the link list lives in /proc/net/dev_mcast, the
+// inet/inet6 lists in RTM_GETMULTICAST dumps, joins go through the
+// SIOCADDMULTI/SIOCDELMULTI ioctls (all of them iproute2's own sources).
+
+struct maddr_list {
+  struct rtnl_maddr_rec *arr;
+  int                    n, cap;
+};
+
+static struct rtnl_maddr_rec *maddr_push(struct maddr_list *l) {
+  if (l->n >= l->cap) {
+    int                    c = l->cap ? l->cap * 2 : 64;
+    struct rtnl_maddr_rec *g = realloc(l->arr, sizeof(*g) * (size_t)c);
+    if (!g) return NULL;
+    l->arr = g;
+    l->cap = c;
+  }
+  memset(&l->arr[l->n], 0, sizeof(l->arr[l->n]));
+  return &l->arr[l->n++];
+}
+
+static int maddr_read_dev_mcast(struct maddr_list *l) {
+  FILE *fp = fopen("/proc/net/dev_mcast", "r");
+  char  line[256];
+
+  if (!fp) return 0; // same absence semantics as iproute2: no entries
+  while (fgets(line, sizeof(line), fp)) {
+    struct rtnl_maddr_rec *rec;
+    char                   hex[64];
+    int                    idx, users, st, len = 0, hlen;
+
+    if (sscanf(line, "%d %*15s %d %d %63s", &idx, &users, &st, hex) != 5) continue;
+    hlen = (int)strlen(hex);
+    if (hlen % 2 || hlen / 2 > RTNL_MADDR_MAXLEN) continue;
+    rec = maddr_push(l);
+    if (!rec) goto fail;
+    rec->family  = AF_PACKET;
+    rec->ifindex = (unsigned int)idx;
+    rec->users   = (unsigned int)users;
+    rec->st      = st;
+    for (const char *p = hex; *p; p += 2) {
+      unsigned v;
+      char     b3[3] = {p[0], p[1], '\0'};
+      if (sscanf(b3, "%02x", &v) != 1) break;
+      rec->addr[len++] = (unsigned char)v;
+    }
+    rec->bytelen = len;
+  }
+  fclose(fp);
+  return 0;
+fail:
+  fclose(fp);
+  return -1;
+}
+
+static int maddr_mc_walk_msg(struct nlmsghdr *h, void *ud) {
+  struct maddr_list *l   = ud;
+  struct ifaddrmsg  *ifa = NLMSG_DATA(h);
+  // IFA_MC_USERS (13) is beyond IFA_MAX in some uapi headers
+  struct rtattr         *tb[IFA_MC_USERS + 1];
+  int                    len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*ifa)));
+  struct rtnl_maddr_rec *rec;
+
+  if (h->nlmsg_type != RTM_GETMULTICAST) return 0;
+  if (len < 0) return 0;
+  parse_rtattr(tb, IFA_MC_USERS, IFA_RTA(ifa), len);
+  if (!tb[IFA_MULTICAST] || (int)RTA_PAYLOAD(tb[IFA_MULTICAST]) > RTNL_MADDR_MAXLEN) return 0;
+  rec = maddr_push(l);
+  if (!rec) return -1;
+  rec->family  = ifa->ifa_family;
+  rec->ifindex = (unsigned int)ifa->ifa_index;
+  rec->bytelen = (int)RTA_PAYLOAD(tb[IFA_MULTICAST]);
+  memcpy(rec->addr, RTA_DATA(tb[IFA_MULTICAST]), (size_t)rec->bytelen);
+  if (tb[IFA_MC_USERS] && RTA_PAYLOAD(tb[IFA_MC_USERS]) >= 4) memcpy(&rec->users, RTA_DATA(tb[IFA_MC_USERS]), 4);
+  return 0;
+}
+
+static int maddr_dump_family(int family, struct maddr_list *l) {
+  struct {
+    struct nlmsghdr nh;
+    struct rtgenmsg gen;
+  } req;
+  int fd, rc;
+
+  memset(&req, 0, sizeof(req));
+  req.nh.nlmsg_len     = NLMSG_LENGTH(sizeof(req.gen));
+  req.nh.nlmsg_type    = RTM_GETMULTICAST;
+  req.nh.nlmsg_flags   = NLM_F_REQUEST | NLM_F_DUMP;
+  req.nh.nlmsg_seq     = 1;
+  req.gen.rtgen_family = (unsigned char)family;
+
+  fd = rtnl_open();
+  if (fd < 0) return -1;
+  if (send(fd, &req, req.nh.nlmsg_len, 0) < 0) {
+    rc = -1;
+  } else {
+    rc = rtnl_read(fd, maddr_mc_walk_msg, l);
+  }
+  close(fd);
+  return rc;
+}
+
+int rtnl_maddr_dump(int family, int (*on_maddr)(const struct rtnl_maddr_rec *, void *), void *ud) {
+  struct maddr_list l  = {NULL, 0, 0};
+  int               rc = 0;
+
+  if (family == AF_UNSPEC || family == AF_PACKET) {
+    if (maddr_read_dev_mcast(&l) != 0) {
+      rc = -1;
+      goto out;
+    }
+  }
+  if (family == AF_UNSPEC || family == AF_INET) {
+    if (maddr_dump_family(AF_INET, &l) != 0) {
+      rc = -1;
+      goto out;
+    }
+  }
+  if (family == AF_UNSPEC || family == AF_INET6) {
+    if (maddr_dump_family(AF_INET6, &l) != 0) {
+      rc = -1;
+      goto out;
+    }
+  }
+
+  // stable sort by ifindex (insertion order already groups packet/inet/inet6)
+  for (int i = 1; i < l.n; i++) {
+    struct rtnl_maddr_rec tmp = l.arr[i];
+    int                   j   = i;
+    while (j > 0 && l.arr[j - 1].ifindex > tmp.ifindex) {
+      l.arr[j] = l.arr[j - 1];
+      j--;
+    }
+    l.arr[j] = tmp;
+  }
+  for (int i = 0; i < l.n; i++) {
+    if (on_maddr(&l.arr[i], ud) != 0) {
+      rc = -1;
+      break;
+    }
+  }
+out:
+  free(l.arr);
+  return rc;
+}
+
+int rtnl_maddr_modify(int join, int family, const char *dev, const char *hwaddr) {
+  struct ifreq  ifr;
+  unsigned char hw[32];
+  int           fd, rc, len = 0;
+  int           cmd = join ? SIOCADDMULTI : SIOCDELMULTI;
+
+  if (family != AF_INET && family != AF_INET6 && family != AF_PACKET) family = AF_INET;
+  memset(&ifr, 0, sizeof(ifr));
+  if (lladdr_parse(hwaddr, hw, sizeof(hw), &len) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (len != 6 || len > (int)sizeof(ifr.ifr_hwaddr.sa_data)) {
+    errno = EINVAL;
+    return -1;
+  }
+  memcpy(ifr.ifr_hwaddr.sa_data, hw, (size_t)len);
+  if (snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", dev) >= (int)sizeof(ifr.ifr_name)) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  fd = socket(family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  rc = ioctl(fd, cmd, &ifr);
+  if (rc != 0) rc = -1;
+  close(fd);
+  return rc;
 }

@@ -9,7 +9,8 @@
 // All return 0 on failure-free completion, -1 on error (and log via rxi/log);
 // kernel NAKs leave errno set to the kernel error.
 
-#define RTNL_MAX_ADDR 32
+#define RTNL_MAX_ADDR     32
+#define RTNL_MADDR_MAXLEN 18 // multicast address record payload (mac or ipv6)
 
 struct rtnl_addr_info {
   int  family; // AF_INET | AF_INET6
@@ -28,6 +29,7 @@ struct rtnl_link_info {
   unsigned int          group;         // IFLA_GROUP
   unsigned int          master_if;     // IFLA_MASTER ifindex, 0 = none
   unsigned int          link_if;       // IFLA_LINK ifindex (veth peer, parent), 0 = none
+  int                   link_present;  // IFLA_LINK attribute present (value may be 0)
   int                   operstate;     // IFLA_OPERSTATE, -1 if absent
   int                   linkmode;      // IFLA_LINKMODE, -1 if absent
   char                  qdisc[16];     // IFLA_QDISC
@@ -103,6 +105,7 @@ int rtnl_addr_flush(const char *ifname);
 
 struct rtnl_nh_rec {
   char         gateway[64];
+  int          gw_family; // address family; route family for RTA_GATEWAY, else RTA_VIA
   unsigned int oif;
   unsigned int weight; // rtnh_hops + 1
   int          onlink;
@@ -124,6 +127,7 @@ struct rtnl_route_rec {
   char               dst[64];   // empty = default (no RTA_DST)
   char               from[64];  // RTA_SRC text, empty if absent
   char               gateway[64];
+  int                gw_family; // 0 or family = RTA_GATEWAY; else RTA_VIA
   char               prefsrc[64];
   unsigned int       oif;
   int                nh_n;
@@ -147,9 +151,20 @@ struct rtnl_route_req {
   const char  *dst;     // "10.1.0.0/16" | "10.1.0.0" | NULL/"default"
   int          dst_len; // -1 = derive from dst
   const char  *via;
+  int          via_family; // 0 = family; AF_INET/AF_INET6 mismatch -> RTA_VIA
   const char  *dev;
   const char  *src;    // RTA_PREFSRC
   int          metric; // -1 = unset
+
+  // multipath: when nh_n > 0 the RTA_MULTIPATH block replaces via/dev/src
+  struct rtnl_route_nh {
+    const char *via;
+    int         via_family; // 0 = family; mismatch -> RTA_VIA
+    const char *dev;
+    int         weight; // 0 = unset (rtnh_hops 0)
+    int         onlink;
+  } nh[RTNL_MAX_NH];
+  int nh_n;
 };
 
 // cmd RTM_NEWROUTE | RTM_DELROUTE; flags e.g. NLM_F_CREATE|NLM_F_EXCL
@@ -168,5 +183,121 @@ struct rtnl_neigh_rec {
 int rtnl_neigh_dump(int family, const char *dev, int (*on_neigh)(const struct rtnl_neigh_rec *, void *), void *ud);
 // cmd RTM_NEWNEIGH | RTM_DELNEIGH; state NUD_*, lladdr NULL = none
 int rtnl_neigh_modify(int cmd, int flags, const char *dev, const char *dst, const char *lladdr, int state);
+
+// --- device creation: one newlink-with-kind-info builder for `ip link add`
+// and the daemon's configure; strict acks (EEXIST surfaces) ---
+
+#define RTNL_BOND_MAX_OPTS 24
+
+struct rtnl_bond_opt {
+  int      attr; // IFLA_BOND_*
+  int      size; // payload bytes (1, 2, 4)
+  uint32_t val;
+};
+
+struct rtnl_link_new {
+  const char *name; // IFLA_IFNAME
+  const char *kind; // IFLA_INFO_KIND
+  const char *link; // parent for vlan/macvlan (IFLA_LINK)
+  int         mtu;  // IFLA_MTU, 0 = unset
+
+  int         vlan_id;               // 1..4094, 0 = unset
+  uint32_t    macvlan_mode;          // MACVLAN_MODE_*, 0 = kernel default
+  uint32_t    vrf_table;             // 0 = unset
+  int         bridge_vlan_filtering; // -1 unset
+  const char *veth_peer;             // IFLA_VETH_INFO peer name
+
+  int         vxlan_id;       // -1 unset; kind vxlan requires it
+  const char *vxlan_remote;   // IFLA_VXLAN_GROUP[6]
+  const char *vxlan_local;    // IFLA_VXLAN_LOCAL[6]
+  const char *vxlan_dev;      // underlay (IFLA_VXLAN_LINK)
+  uint16_t    vxlan_port;     // dstport host order, 0 = default
+  int         vxlan_ttl;      // -1 unset
+  int         vxlan_tos;      // -1 unset
+  int         vxlan_learning; // -1 unset
+  uint32_t    vxlan_ageing;   // seconds, 0 = unset
+
+  struct rtnl_bond_opt bond[RTNL_BOND_MAX_OPTS];
+  int                  bond_n;
+
+  const char *tunnel_remote; // gre/gretap IFLA_IPTUN_REMOTE (v4)
+  const char *tunnel_local;  // IFLA_IPTUN_LOCAL
+  int         tunnel_ttl;    // -1 unset
+  int         tunnel_tos;    // -1 unset
+};
+
+// name matches iproute2 bond options; '-' and '_' are equivalent. "primary"
+// and "active_slave" take device names. 0 ok, -1 unknown/bad value,
+// -2 bad value, -3 device not found (errno set).
+int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *value);
+
+// RTM_NEWLINK CREATE|EXCL; requires name and kind.
+int rtnl_link_add(const struct rtnl_link_new *cfg);
+int rtnl_link_del(const char *name);
+// master NULL = nomaster (IFLA_MASTER 0)
+int rtnl_link_set_master(const char *dev, const char *master);
+
+// --- policy routing rules (RTM_NEWRULE/DELRULE/FRA_*) ---
+
+struct rtnl_rule_rec {
+  int          family;
+  unsigned int priority; // FRA_PRIORITY
+  int          action;   // frh action (FR_ACT_*)
+  unsigned int flags;    // FIB_RULE_*
+  unsigned int table;
+  char         src[64]; // FRA_SRC, empty if absent
+  int          src_len;
+  char         dst[64]; // FRA_DST
+  int          dst_len;
+  char         iif[IF_NAMESIZE];
+  char         oif[IF_NAMESIZE];
+  int          l3mdev; // FRA_L3MDEV != 0
+  int          proto;  // FRA_PROTOCOL, -1 if absent
+  unsigned int fwmark;
+  unsigned int fwmask;
+  int          has_fwmark;
+  int          has_fwmask;
+};
+
+// family AF_UNSPEC = all
+int rtnl_rule_dump(int family, int (*on_rule)(const struct rtnl_rule_rec *, void *), void *ud);
+
+struct rtnl_rule_req {
+  int          family; // AF_INET | AF_INET6
+  int          invert; // FIB_RULE_INVERT
+  const char  *from;   // "addr[/len]" | NULL
+  const char  *to;     // "addr[/len]" | NULL
+  const char  *iif;
+  const char  *oif;
+  unsigned int table;
+  int          has_table;
+  int          action;   // FR_ACT_*; 0 = TO_TBL for add
+  int          priority; // -1 unset
+  uint32_t     fwmark;
+  uint32_t     fwmask;
+  int          has_fwmark;
+  int          has_fwmask;
+};
+
+// cmd RTM_NEWRULE | RTM_DELRULE; flags e.g. NLM_F_CREATE|NLM_F_EXCL
+int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req);
+
+// --- multicast memberships (link list = /proc/net/dev_mcast, inet/inet6
+// = RTM_GETMULTICAST; add/del = SIOCADDMULTI/SIOCDELMULTI ioctls) ---
+
+struct rtnl_maddr_rec {
+  unsigned int  ifindex;
+  int           family; // AF_PACKET | AF_INET | AF_INET6
+  int           bytelen;
+  unsigned char addr[RTNL_MADDR_MAXLEN];
+  unsigned int  users;
+  int           st; // "static" feature (ioctl-joined)
+};
+
+// family AF_UNSPEC = all; records are sorted by ifindex, then
+// AF_PACKET, AF_INET, AF_INET6 (iproute2 order)
+int rtnl_maddr_dump(int family, int (*on_maddr)(const struct rtnl_maddr_rec *, void *), void *ud);
+// join: hwaddr "aa:bb:cc:dd:ee:ff", exactly 6 bytes
+int rtnl_maddr_modify(int join, int family, const char *dev, const char *hwaddr);
 
 #endif // __LINKD_RTRNL_H__
