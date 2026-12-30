@@ -76,6 +76,45 @@ scenario() {
   ip link add v0 type veth peer name v1
   ip link add d0 type dummy
 
+  # stanza devices need their modules; absent = skip with the kernel's reason
+  bond_ok=1
+  vxlan_ok=1
+  if ! err=$(ip link add _chk_b type bond 2>&1); then
+    bond_ok=0
+    echo "SKIP: bond stanza untested: ip link add type bond: ${err}"
+  else
+    ip link del _chk_b
+    ip link add b1 type dummy
+    ip link add b2 type dummy
+    cat >> "${T}/interfaces" <<'EOF'
+auto bond0
+iface bond0
+    address 10.40.0.1/24
+    bond-mode active-backup
+    bond-slaves b1 b2
+    bond-miimon 100
+    bond-primary b1
+EOF
+  fi
+  if ! err=$(ip link add _chk_v type vxlan id 1 2>&1); then
+    vxlan_ok=0
+    echo "SKIP: vxlan stanza untested: ip link add type vxlan: ${err}"
+  else
+    ip link del _chk_v
+    cat >> "${T}/interfaces" <<'EOF'
+auto vxlan0
+iface vxlan0
+    address 10.41.0.1/24
+    vxlan-id 4242
+    vxlan-local-addr 10.30.0.1
+    vxlan-remote-addr 10.30.0.2
+    vxlan-dev br0
+    vxlan-port 4789
+    vxlan-learning off
+    vxlan-ttl 64
+EOF
+  fi
+
   timeout 60 "${BIN}" --config "${T}/linkd.cnf" --resync-interval 0 \
     >"${T}/linkd.log" 2>&1 &
   dpid=$!
@@ -102,6 +141,31 @@ scenario() {
   printf '%s\n' "${out}" | grep -qE '^[0-9]+: d0: <[A-Z0-9,_-]+> mtu [0-9]+ qdisc [a-z0-9]+ state [A-Z]+ mode [A-Z]+ group (default|[0-9]+) qlen [0-9]+\\' \
     || fail "-o link: iproute2 field order not matched"
   echo "PASS: -o link field order"
+
+  # --- daemon config stanza devices, asserted against the oracle ---
+  if [ "${bond_ok}" = 1 ]; then
+    o=$(ip -d -o link show bond0 2>&1) || fail "daemon did not create bond0: ${o}"
+    for want in "bond mode active-backup" "miimon 100" "primary b1"; do
+      printf '%s\n' "${o}" | grep -qF "${want}" || fail "bond0 -d snapshot missing \"${want}\": ${o}"
+    done
+    ip -o link show b1 | grep -qE 'SLAVE.*master bond0' \
+      || fail "b1 not enslaved: $(ip -o link show b1)"
+    ip -o link show b2 | grep -q 'master bond0' \
+      || fail "b2 not enslaved: $(ip -o link show b2)"
+    ip -o addr show dev bond0 | grep -qF '10.40.0.1/24' \
+      || fail "bond0 address missing: $(ip -o addr show dev bond0)"
+    echo "PASS: daemon bond0 stanza applied (mode, miimon, primary, slaves, addr)"
+  fi
+  if [ "${vxlan_ok}" = 1 ]; then
+    o=$(ip -d -o link show vxlan0 2>&1) || fail "daemon did not create vxlan0: ${o}"
+    for want in "vxlan id 4242" "remote 10.30.0.2" "local 10.30.0.1" "dev br0" \
+                "dstport 4789" "ttl 64" "nolearning"; do
+      printf '%s\n' "${o}" | grep -qF "${want}" || fail "vxlan0 -d snapshot missing \"${want}\": ${o}"
+    done
+    ip -o addr show dev vxlan0 | grep -qF '10.41.0.1/24' \
+      || fail "vxlan0 address missing: $(ip -o addr show dev vxlan0)"
+    echo "PASS: daemon vxlan0 stanza applied (id, local, remote, dev, port, ttl, learning)"
+  fi
 
   ipx 0 link set dev d0 up
   ipx 0 link set d0 mtu 1450
@@ -501,6 +565,35 @@ scenario() {
     ip route del default 2>/dev/null || true
   else
     echo "SKIP: net-tools route absent, route(8) table not byte-compared"
+  fi
+
+  # --- ifdown removes stanza devices ---
+  if [ "${bond_ok}" = 1 ]; then
+    ip link set bond0 down
+    i=0
+    while [ "${i}" -lt 50 ] && ip link show bond0 >/dev/null 2>&1; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if ip link show bond0 >/dev/null 2>&1; then
+      fail "teardown did not remove bond0"
+    fi
+    if ip -o link show b1 | grep -q 'master bond0'; then
+      fail "bond0 teardown left b1 enslaved"
+    fi
+    echo "PASS: ifdown bond0 removed the device and released the slaves"
+  fi
+  if [ "${vxlan_ok}" = 1 ]; then
+    ip link set vxlan0 down
+    i=0
+    while [ "${i}" -lt 50 ] && ip link show vxlan0 >/dev/null 2>&1; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if ip link show vxlan0 >/dev/null 2>&1; then
+      fail "teardown did not remove vxlan0"
+    fi
+    echo "PASS: ifdown vxlan0 removed the device"
   fi
 
   kill "${dpid}" 2>/dev/null || true

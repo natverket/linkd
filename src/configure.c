@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include <errno.h>
 #include <net/if.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,46 @@ static int run_hook(const char *cmd) {
     return -1;
   }
   return 0;
+}
+
+// stanza bond options into builder attributes; rtnl_bond_opt_set logs reasons
+static int bond_opts_into(struct rtnl_link_new *cfg, const struct linkd_iface *iface) {
+  char num[16];
+
+  if (iface->bond_mode && rtnl_bond_opt_set(cfg, "mode", iface->bond_mode) != 0) return -1;
+  if (iface->bond_miimon >= 0) {
+    snprintf(num, sizeof(num), "%d", iface->bond_miimon);
+    if (rtnl_bond_opt_set(cfg, "miimon", num) != 0) return -1;
+  }
+  if (iface->bond_primary && rtnl_bond_opt_set(cfg, "primary", iface->bond_primary) != 0) return -1;
+  for (const struct iface_bond_opt *o = iface->bond_opts; o; o = o->next)
+    if (rtnl_bond_opt_set(cfg, o->name, o->value) != 0) return -1;
+  return 0;
+}
+
+// space-separated member list, bond-slaves style ("none" and absent
+// devices are no-ops)
+static void bond_for_each_slave(const char *slaves, const char *bond) {
+  char *list = strdup(slaves);
+  if (!list) return;
+  char *tok = strtok(list, " \t");
+  while (tok) {
+    if (strcasecmp(tok, "none") != 0 && if_nametoindex(tok) != 0) {
+      if (rtnl_link_set_master(tok, bond) != 0)
+        log_warn("configure: enslave %s to %s failed: %s", tok, bond ? bond : "none", strerror(errno));
+      else if (bond)
+        rtnl_link_up(tok);
+    }
+    tok = strtok(NULL, " \t");
+  }
+  free(list);
+}
+
+// stanza-created devices (bond, vxlan) are removed on teardown; absent is
+// not an error (boot reconcile, repeated events)
+static void iface_del_created(const char *ifname) {
+  if (!if_nametoindex(ifname)) return;
+  if (rtnl_link_del(ifname) != 0) log_error("configure: delete %s failed: %s", ifname, strerror(errno));
 }
 
 void iface_configure(const char *ifname) {
@@ -53,6 +94,46 @@ void iface_configure(const char *ifname) {
     rtnl_vrf_create(ifname, (uint32_t)iface->vrf_table);
   }
 
+  if (iface_is_bond(iface)) {
+    struct rtnl_link_new cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.name = ifname;
+    cfg.kind = "bond";
+    if (bond_opts_into(&cfg, iface) != 0) return;
+    if (!if_nametoindex(ifname)) {
+      log_info("configure: %s bond", ifname);
+      if (rtnl_link_add(&cfg) != 0) {
+        log_error("configure: %s bond create failed: %s", ifname, strerror(errno));
+        return;
+      }
+    } else if (cfg.bond_n > 0 && rtnl_bond_opts_set(ifname, &cfg) != 0) {
+      log_error("configure: %s bond options failed: %s", ifname, strerror(errno));
+      return;
+    }
+    if (iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, ifname);
+  }
+
+  if (iface_is_vxlan(iface)) {
+    struct rtnl_link_new cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.name           = ifname;
+    cfg.kind           = "vxlan";
+    cfg.vxlan_id       = iface->vxlan_id;
+    cfg.vxlan_local    = iface->vxlan_local_addr;
+    cfg.vxlan_remote   = iface->vxlan_remote_addr;
+    cfg.vxlan_dev      = iface->vxlan_dev;
+    cfg.vxlan_port     = (uint16_t)(iface->vxlan_port ? iface->vxlan_port : 4789); // ifupdown2 default
+    cfg.vxlan_ttl      = iface->vxlan_ttl;
+    cfg.vxlan_learning = iface->vxlan_learning;
+    if (!if_nametoindex(ifname)) {
+      log_info("configure: %s vxlan id %d", ifname, iface->vxlan_id);
+      if (rtnl_link_add(&cfg) != 0) {
+        log_error("configure: %s vxlan create failed: %s", ifname, strerror(errno));
+        return;
+      }
+    }
+  }
+
   if (iface_is_bridge(iface)) {
     log_info("configure: %s bridge (ports %s)", ifname, iface->bridge_ports ? iface->bridge_ports : "(none)");
     rtnl_bridge_create(ifname);
@@ -84,6 +165,14 @@ void iface_configure(const char *ifname) {
     rtnl_vrf_add_port(iface->vrf_master, ifname);
   }
 
+  // legacy slave-side bond form: join the named bond before coming up
+  if (iface->bond_master) {
+    if (rtnl_link_set_master(ifname, iface->bond_master) != 0) {
+      log_error("configure: %s enslave to %s failed: %s", ifname, iface->bond_master, strerror(errno));
+      return;
+    }
+  }
+
   log_info("configure: link up %s", ifname);
   rtnl_link_up(ifname);
 
@@ -105,7 +194,7 @@ void iface_configure(const char *ifname) {
   if (iface->post_up) run_hook(iface->post_up);
 }
 
-// kernel flushes addrs/routes on link-down; only client+hooks need action
+// kernel flushes addrs/routes on link-down; created devices are removed too
 void iface_teardown(const char *ifname) {
   struct linkd_iface *iface = ifaces_find(ifname);
   if (!iface) return;
@@ -113,5 +202,11 @@ void iface_teardown(const char *ifname) {
   if (iface->pre_down && run_hook(iface->pre_down) != 0) return;
   dhcp_stop(ifname);
   rtnl_link_down(ifname);
+  if (iface_is_bond(iface)) {
+    if (iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
+    iface_del_created(ifname);
+  } else if (iface_is_vxlan(iface)) {
+    iface_del_created(ifname);
+  }
   if (iface->post_down) run_hook(iface->post_down);
 }

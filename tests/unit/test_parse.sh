@@ -42,6 +42,26 @@ iface eth0.100
     address 10.100.0.1/24
     address 2001:db8:100::1/64
     vlan-raw-device eth0
+
+auto bond0
+iface bond0
+    address 10.40.0.1/24
+    bond-mode 802.3ad
+    bond-slaves s1 s2
+    bond-miimon 100
+    bond-xmit-hash-policy layer3+4
+    bond_lacp_rate fast
+
+auto vxlan0
+iface vxlan0
+    address 10.41.0.1/24
+    vxlan-id 4242
+    vxlan-local-addr 10.30.0.1
+    vxlan-remote-addr 10.30.0.2
+    vxlan-dev br0
+    vxlan-port 4789
+    vxlan-learning off
+    vxlan-ttl 64
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -110,7 +130,36 @@ int main(int argc, char **argv) {
   /* proves `source interfaces.d/*.cnf` was followed */
   if (!dum) { fprintf(stderr, "dummy1 not found: source directive did not load interfaces.d\n"); return 1; }
 
-  printf("parse ok: lo addrs %d, br0 ports %s, vlan %d, sourced dummy1\n",
+  struct linkd_iface *bnd = ifaces_find("bond0");
+  if (!bnd || !iface_is_bond(bnd) || iface_is_bridge(bnd)) {
+    fprintf(stderr, "bond0 missing or not flagged as bond master\n"); return 1;
+  }
+  if (!bnd->bond_mode || strcmp(bnd->bond_mode, "802.3ad")) { fprintf(stderr, "bond-mode wrong\n"); return 1; }
+  if (!bnd->bond_slaves || strcmp(bnd->bond_slaves, "s1 s2")) { fprintf(stderr, "bond-slaves wrong\n"); return 1; }
+  if (bnd->bond_miimon != 100) { fprintf(stderr, "bond-miimon wrong\n"); return 1; }
+  int bopts = 0, xmit = 0, lacp = 0;
+  for (struct iface_bond_opt *o = bnd->bond_opts; o; o = o->next) {
+    bopts++;
+    if (!strcmp(o->name, "xmit-hash-policy") && !strcmp(o->value, "layer3+4")) xmit = 1;
+    if (!strcmp(o->name, "lacp_rate") && !strcmp(o->value, "fast")) lacp = 1;
+  }
+  if (bopts != 2 || !xmit || !lacp) {
+    fprintf(stderr, "bond remainder opts %d xmit %d lacp %d\n", bopts, xmit, lacp); return 1;
+  }
+
+  struct linkd_iface *vx = ifaces_find("vxlan0");
+  if (!vx || !iface_is_vxlan(vx) || iface_is_bridge(vx) || iface_is_bond(vx)) {
+    fprintf(stderr, "vxlan0 missing or misclassified\n"); return 1;
+  }
+  if (vx->vxlan_id != 4242) { fprintf(stderr, "vxlan-id wrong\n"); return 1; }
+  if (!vx->vxlan_local_addr || strcmp(vx->vxlan_local_addr, "10.30.0.1")) { fprintf(stderr, "vxlan-local-addr wrong\n"); return 1; }
+  if (!vx->vxlan_remote_addr || strcmp(vx->vxlan_remote_addr, "10.30.0.2")) { fprintf(stderr, "vxlan-remote-addr wrong\n"); return 1; }
+  if (!vx->vxlan_dev || strcmp(vx->vxlan_dev, "br0")) { fprintf(stderr, "vxlan-dev wrong\n"); return 1; }
+  if (vx->vxlan_port != 4789 || vx->vxlan_learning != 0 || vx->vxlan_ttl != 64) {
+    fprintf(stderr, "vxlan port/learning/ttl wrong\n"); return 1;
+  }
+
+  printf("parse ok: lo addrs %d, br0 ports %s, vlan %d, sourced dummy1, bond0/vxlan0 ok\n",
          addrc, br0->bridge_ports, vlan->vlan_id);
   return 0;
 }
@@ -119,6 +168,7 @@ C
 cc -I"${ROOT}/src" -I"${BUILD_DIR}/lib/.dep/include" -I"${BUILD_DIR}" \
   "${TMPDIR}/test_parse.c" \
   "${BUILD_DIR}/src/config/ifaces.o" \
+  "${BUILD_DIR}/src/netlink/rtnl.o" \
   "${BUILD_DIR}/src/util/config.o" \
   "${BUILD_DIR}/lib/finwo/cnfparse/src/cnfparse.o" \
   "${BUILD_DIR}/lib/finwo/cnfparse/src/cnfparse_registry.o" \
@@ -205,5 +255,39 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/src-nomatch" "${CFGDIR}" ok; then
   echo "FAIL: no-match source pattern must parse clean" >&2; exit 1
 fi
 echo "PASS: no-match source pattern still permitted"
+
+# --- bond-*/vxlan-* stanza grammar ---
+parse_case() { # parse_case NAME EXPECT MODE -- config body on stdin
+  name="$1"; expect="$2"; mode="$3"
+  cat > "${CFGDIR}/case-${name}"
+  if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-${name}" "${CFGDIR}" "${mode}" \
+       2> "${TMPDIR}/case-${name}.err"; then
+    echo "FAIL: bond/vxlan case '${name}' did not fail cleanly" >&2; exit 1
+  fi
+  assert_file_contains "${TMPDIR}/case-${name}.err" "${expect}" "bond/vxlan case: ${name}"
+}
+# invalid bond enum value: rejected against the kernel option table
+printf 'iface bn1\n    bond-mode nosuchmode\n' | \
+  parse_case bond-bad-value "invalid value" fail
+# unknown bond option name: rejected against the same table
+printf 'iface bn2\n    bond-nosuchopt 1\n' | \
+  parse_case bond-unknown "unknown bonding option" fail
+# bond-x and bond_x are the same option: underscore spellings parse
+cat > "${CFGDIR}/case-bond-alias" <<'EOF'
+iface bn3
+    bond_xmit_hash_policy layer3+4
+    bond-lacp-rate fast
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-bond-alias" "${CFGDIR}" ok 2>"${TMPDIR}/bond-alias.err"; then
+  echo "FAIL: bond_x/bond-x alias forms did not parse" >&2
+  cat "${TMPDIR}/bond-alias.err" >&2; exit 1
+fi
+echo "PASS: bond_x and bond-x spellings both parse"
+# vxlan-id out of the 24-bit VNI range
+printf 'iface vx1\n    vxlan-id 99999999\n' | \
+  parse_case vxlan-range "vxlan-id" fail
+# unknown vxlan-* option: unclaimed directive, same convention as bridge-*
+printf 'iface vx2\n    vxlan-nonsense 1\n' | \
+  parse_case vxlan-unknown "Unknown directive: vxlan-nonsense" fail
 
 echo "==> test_parse done"

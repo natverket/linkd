@@ -5,6 +5,7 @@
 
 #include "finwo/cnfparse.h"
 
+#include "netlink/rtnl.h"
 #include "util/config.h"
 
 #include "ifaces.h"
@@ -20,7 +21,24 @@ static struct linkd_iface *iface_new(const char *name) {
   ifc->vlan_id           = -1;
   ifc->bridge_vlan_aware = -1;
   ifc->vrf_table         = -1;
+  ifc->vxlan_id          = -1;
+  ifc->vxlan_learning    = -1;
+  ifc->vxlan_ttl         = -1;
+  ifc->bond_miimon       = -1;
   return ifc;
+}
+
+// any bond-* master option marks a bonding master stanza
+bool iface_is_bond(const struct linkd_iface *ifc) {
+  if (!ifc) return false;
+  if (ifc->bond_mode || ifc->bond_slaves || ifc->bond_primary) return true;
+  if (ifc->bond_miimon >= 0 || ifc->bond_opts) return true;
+  return false;
+}
+
+// `vxlan-id` marks a VXLAN device; the kernel requires the VNI
+bool iface_is_vxlan(const struct linkd_iface *ifc) {
+  return ifc && ifc->vxlan_id >= 0;
 }
 
 // `br` prefix: fallback only; explicit bridge-* wins; vlan/vrf excluded
@@ -31,6 +49,8 @@ bool iface_is_bridge(const struct linkd_iface *ifc) {
   if (ifc->bridge_vlan_aware >= 0) return true;
   if (ifc->vlan_id >= 0) return false;
   if (ifc->vrf_table >= 0) return false;
+  if (ifc->vxlan_id >= 0) return false;
+  if (iface_is_bond(ifc)) return false;
   return !strncmp(ifc->name, "br", 2);
 }
 
@@ -115,6 +135,19 @@ void ifaces_free(void) {
     free(cur->bridge_ports);
     free(cur->bridge_stp);
     free(cur->vrf_master);
+    free(cur->vxlan_local_addr);
+    free(cur->vxlan_remote_addr);
+    free(cur->vxlan_dev);
+    free(cur->bond_mode);
+    free(cur->bond_slaves);
+    free(cur->bond_primary);
+    free(cur->bond_master);
+    for (struct iface_bond_opt *o = cur->bond_opts, *onext; o; o = onext) {
+      onext = o->next;
+      free(o->name);
+      free(o->value);
+      free(o);
+    }
     for (a = cur->addrs; a; a = anext) {
       anext = a->next;
       free(a->address);
@@ -140,6 +173,49 @@ static void iface_add_addr(struct linkd_iface *iface, const char *addr, const ch
     while (cur->next) cur = cur->next;
     cur->next = a;
   }
+}
+
+// digits-only integer in [min,max]; -1 on bad text or out of range
+static int num_value(const char *s, long min, long max, long *out) {
+  char *end = NULL;
+  long  v   = strtol(s, &end, 10);
+  if (!end || *end || v < min || v > max) return -1;
+  *out = v;
+  return 0;
+}
+
+// directive args joined with single spaces
+static char *join_args(const struct cnf_directive *sub) {
+  size_t len = 0;
+  for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
+  char *cmd = calloc(1, len + 1);
+  if (!cmd) return NULL;
+  for (int i = 0; i < (int)sub->argc; i++) {
+    strcat(cmd, sub->argv[i]);
+    if (i + 1 < (int)sub->argc) strcat(cmd, " ");
+  }
+  return cmd;
+}
+
+// bond option name/value against the IFLA_BOND_* table in rtnl.c
+static int bond_opt_check(const char *opt, const char *value, const char *directive) {
+  int rc = rtnl_bond_opt_check(opt, value);
+  if (rc == -1) cfg_error("`%s`: unknown bonding option", directive);
+  if (rc == -2) cfg_error("`%s`: invalid value `%s`", directive, value);
+  return rc == 0 ? 0 : -1;
+}
+
+static void iface_add_bond_opt(struct linkd_iface *iface, const char *name, const char *value) {
+  struct iface_bond_opt *o = calloc(1, sizeof(*o));
+  o->name                  = strdup(name);
+  o->value                 = strdup(value);
+  if (!iface->bond_opts) {
+    iface->bond_opts = o;
+    return;
+  }
+  struct iface_bond_opt *cur = iface->bond_opts;
+  while (cur->next) cur = cur->next;
+  cur->next = o;
 }
 
 // auto <if> [<if> ...]
@@ -444,6 +520,100 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
         }
         iface->vrf_table = (int)v;
       }
+    }
+    // `vxlan-*` family (ifupdown2): a VXLAN device, created through netlink
+    else if (!strcasecmp("vxlan-id", sub->name) || !strcasecmp("vxlan_id", sub->name)) {
+      long v;
+      if (sub->argc != 1 || num_value(sub->argv[0], 0, 16777215, &v) != 0) {
+        cfg_error("`vxlan-id` expects a VNI 0-16777215");
+        goto fail;
+      }
+      iface->vxlan_id = (int)v;
+    } else if (!strcasecmp("vxlan-local-addr", sub->name) || !strcasecmp("vxlan_local_addr", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`vxlan-local-addr` expects 1 arg");
+        goto fail;
+      }
+      free(iface->vxlan_local_addr);
+      iface->vxlan_local_addr = strdup(sub->argv[0]);
+    } else if (!strcasecmp("vxlan-remote-addr", sub->name) || !strcasecmp("vxlan_remote_addr", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`vxlan-remote-addr` expects 1 arg");
+        goto fail;
+      }
+      free(iface->vxlan_remote_addr);
+      iface->vxlan_remote_addr = strdup(sub->argv[0]);
+    } else if (!strcasecmp("vxlan-dev", sub->name) || !strcasecmp("vxlan_dev", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`vxlan-dev` expects 1 arg");
+        goto fail;
+      }
+      free(iface->vxlan_dev);
+      iface->vxlan_dev = strdup(sub->argv[0]);
+    } else if (!strcasecmp("vxlan-port", sub->name) || !strcasecmp("vxlan_port", sub->name)) {
+      long v;
+      if (sub->argc != 1 || num_value(sub->argv[0], 1, 65535, &v) != 0) {
+        cfg_error("`vxlan-port` expects a UDP port 1-65535");
+        goto fail;
+      }
+      iface->vxlan_port = (int)v;
+    } else if (!strcasecmp("vxlan-learning", sub->name) || !strcasecmp("vxlan_learning", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`vxlan-learning` expects 1 arg (yes/no)");
+        goto fail;
+      }
+      if (!strcasecmp(sub->argv[0], "yes") || !strcasecmp(sub->argv[0], "on") || !strcasecmp(sub->argv[0], "1"))
+        iface->vxlan_learning = 1;
+      else if (!strcasecmp(sub->argv[0], "no") || !strcasecmp(sub->argv[0], "off") || !strcasecmp(sub->argv[0], "0"))
+        iface->vxlan_learning = 0;
+      else {
+        cfg_error("`vxlan-learning` expects yes/no");
+        goto fail;
+      }
+    } else if (!strcasecmp("vxlan-ttl", sub->name) || !strcasecmp("vxlan_ttl", sub->name)) {
+      long v;
+      if (sub->argc != 1 || num_value(sub->argv[0], 0, 255, &v) != 0) {
+        cfg_error("`vxlan-ttl` expects a value 0-255");
+        goto fail;
+      }
+      iface->vxlan_ttl = (int)v;
+    }
+    // `bond-*` family (Debian/Cumulus bonding support): a bonding master;
+    // values are kernel bond attributes, checked against the rtnl option table
+    else if (!strcasecmp("bond-mode", sub->name) || !strcasecmp("bond_mode", sub->name)) {
+      if (sub->argc != 1 || bond_opt_check("mode", sub->argv[0], sub->name) != 0) goto fail;
+      free(iface->bond_mode);
+      iface->bond_mode = strdup(sub->argv[0]);
+    } else if (!strcasecmp("bond-slaves", sub->name) || !strcasecmp("bond_slaves", sub->name)) {
+      if (sub->argc < 1) {
+        cfg_error("`bond-slaves` expects at least 1 arg");
+        goto fail;
+      }
+      free(iface->bond_slaves);
+      iface->bond_slaves = join_args(sub);
+    } else if (!strcasecmp("bond-primary", sub->name) || !strcasecmp("bond_primary", sub->name)) {
+      if (sub->argc != 1 || bond_opt_check("primary", sub->argv[0], sub->name) != 0) goto fail;
+      free(iface->bond_primary);
+      iface->bond_primary = strdup(sub->argv[0]);
+    } else if (!strcasecmp("bond-miimon", sub->name) || !strcasecmp("bond_miimon", sub->name)) {
+      long v;
+      if (sub->argc != 1 || num_value(sub->argv[0], 0, 2147483647L, &v) != 0) {
+        cfg_error("`bond-miimon` expects a value in milliseconds");
+        goto fail;
+      }
+      iface->bond_miimon = (int)v;
+    } else if (!strcasecmp("bond-master", sub->name) || !strcasecmp("bond_master", sub->name)) {
+      // legacy slave-side form: this iface joins the named bond
+      if (sub->argc != 1) {
+        cfg_error("`bond-master` expects 1 arg (bond device name)");
+        goto fail;
+      }
+      free(iface->bond_master);
+      iface->bond_master = strdup(sub->argv[0]);
+    } else if (!strncasecmp(sub->name, "bond-", 5) || !strncasecmp(sub->name, "bond_", 5)) {
+      // rest of the family: same-named kernel bond attributes
+      if (sub->argc != 1 || bond_opt_check(sub->name + 5, sub->argv[0], sub->name) != 0) goto fail;
+      iface_add_bond_opt(iface, sub->name + 5, sub->argv[0]);
     } else {
       return sub; // unclaimed: registry re-dispatch; no free
     }
