@@ -181,6 +181,15 @@ static void v4_flags_text(const struct rtnl_route_rec *r, char *out, size_t len)
   size_t used = 0;
 
   out[0] = '\0';
+  // net-tools flags unreachable/prohibit as '!' but leaves blackhole as 'U'
+  // (the kernel does not set RTF_REJECT for blackhole)
+  if (r->type == RTN_UNREACHABLE || r->type == RTN_PROHIBIT) {
+    if (len > 1) {
+      p[0] = '!';
+      p[1] = '\0';
+    }
+    return;
+  }
   if (used < len) p[used++] = 'U'; // dumped FIB entries are installed
   if (r->gateway[0] && used < len) p[used++] = 'G';
   if (r->dst_len == 32 && used < len) p[used++] = 'H';
@@ -212,20 +221,26 @@ static int print_table_v4(const struct route_list *rl) {
   fputs("Destination     Gateway         Genmask         Flags Metric Ref    Use Iface\n", stdout);
   for (int i = 0; i < rl->n; i++) {
     const struct rtnl_route_rec *r = &rl->arr[i];
+    // net-tools flags unreachable/prohibit with RTF_REJECT and prints their
+    // gateway, ref and iface as "-"; blackhole is not reject (stays U/*)
+    int reject = r->type == RTN_UNREACHABLE || r->type == RTN_PROHIBIT;
 
-    if (!r->oif || !if_indextoname(r->oif, ifn)) snprintf(ifn, sizeof(ifn), "*");
+    if (reject)
+      snprintf(ifn, sizeof(ifn), "-");
+    else if (!r->oif || !if_indextoname(r->oif, ifn))
+      snprintf(ifn, sizeof(ifn), "*");
     v4_flags_text(r, fl, sizeof(fl));
     netmask_text(r->dst_len, mask, sizeof(mask));
     // net-tools data widths: metric 7, ref 9, use 2 (columns mismatch the
-    // header; reproduced verbatim)
+    // header; reproduced verbatim). Numeric mode: default prints 0.0.0.0.
     printf(
-      "%-16s%-16s%-16s%-6s%-7d%-9d%-2d%s\n",
-      r->dst[0] ? r->dst : "default",
-      r->gateway[0] ? r->gateway : "0.0.0.0",
+      "%-16s%-16s%-16s%-6s%-7d%-9s%-2d%s\n",
+      r->dst[0] ? r->dst : "0.0.0.0",
+      reject ? "-" : (r->gateway[0] ? r->gateway : "0.0.0.0"),
       mask,
       fl,
       r->metric >= 0 ? r->metric : 0,
-      0,
+      reject ? "-" : "0",
       0,
       ifn
     );

@@ -427,8 +427,8 @@ scenario() {
   expect_out "unsupported object" "unknown object named"
 
   # --- route(8) ---
-  # table rows and column widths per net-tools route(8) (lib/route.c);
-  # verified byte-identical against /usr/bin/route on the host
+  # v4 table: columns and per-row rendering (flags, numeric default, reject
+  # "-") derived from the net-tools route(8) binary; byte-compared below
   rtx 0 add -net 10.50.0.0 netmask 255.255.0.0 gw 10.0.0.254
   out=""
   rtx 0
@@ -474,6 +474,30 @@ scenario() {
   rtx 0 -6 del 2001:db8:77::/64
   rtx 1 add 2001:db8:88::/64 gw 10.0.0.254
   echo "PASS: v6 dest rejects v4 gateway"
+
+  # diff the v4 table against the net-tools binary (not our printer): exercise
+  # unicast, host, default and reject rows. Compare order-insensitively because
+  # net-tools sorts its list while we print the kernel dump order.
+  if command -v route >/dev/null 2>&1; then
+    ip route add 10.70.0.0/16 via 10.0.0.254 dev d0
+    ip route add 10.70.0.1 via 10.0.0.254 dev d0
+    ip route add unreachable 10.71.0.0/16
+    ip route add default via 10.0.0.254 dev d0
+    route -n | tail -n +3 | sort > "${T}/nt.out" 2>&1 || true
+    "${T}/route" -n | tail -n +3 | sort > "${T}/lk.out" 2>&1 || true
+    if [ "$(cat "${T}/nt.out")" = "$(cat "${T}/lk.out")" ]; then
+      echo "PASS: route(8) v4 rows byte-identical to net-tools route -n"
+    else
+      diff "${T}/nt.out" "${T}/lk.out" >&2 || true
+      fail "route(8) v4 rows differ from net-tools"
+    fi
+    ip route del 10.70.0.0/16 2>/dev/null || true
+    ip route del 10.70.0.1 2>/dev/null || true
+    ip route del unreachable 10.71.0.0/16 2>/dev/null || true
+    ip route del default 2>/dev/null || true
+  else
+    echo "SKIP: net-tools route absent, route(8) table not byte-compared"
+  fi
 
   kill "${dpid}" 2>/dev/null || true
   wait "${dpid}" 2>/dev/null || true
