@@ -101,10 +101,11 @@ flush.
 `ip route`
 ----------
 
-    ip route add DEST [via GW] [dev IF] [src ADDR] [metric N] [table T]
+    ip route add DEST [via [inet|inet6] GW] [dev IF] [src ADDR] [metric N] [table T]
     ip route del DEST [table T] [via GW] [dev IF]
-    ip route replace DEST [via GW] [dev IF] [metric N] [table T]
+    ip route replace DEST [via [inet|inet6] GW] [dev IF] [metric N] [table T]
     ip route change DEST [...]
+    ip route add DEST nexthop [via [inet|inet6] GW] [dev IF] [weight N] ...
     ip route show [table T]
     ip route get DEST [from SRC]
 
@@ -112,12 +113,16 @@ flush.
     ip -6 route del default
     ip -6 route show
 
-`DEST` is `default` or a CIDR block, in either family. `table` takes a number or
-`main`/`local`; the default for add/del/show is `main`. `show` prints one route
-per line with `via`, `dev` and `metric` in iproute2 order; `get` prints the
-kernel's resolution. Multipath `nexthop` blocks are accepted on input and
-printed in iproute2's indented form. An inet6 link-local gateway (`fe80::`)
-requires `dev`, which the kernel enforces.
+`DEST` is `default` or a CIDR block, in either family. The route family is
+`-4`/`-6` if given, otherwise the destination literal, otherwise the first
+gateway literal. `table` takes a number or `main`/`local`; the default for
+add/del/show is `main`. A gateway literal that contradicts the route family exits
+1 with iproute2's `inet`/`inet6 address is expected`; `via inet` on an inet6
+route has no on-wire form and exits 2 (`RTA_VIA` exists only for inet routes).
+`show` prints one route per line with `via`, `dev` and `metric` in iproute2
+order; `get` prints the kernel's resolution. Multipath `nexthop` blocks are
+accepted on input and printed in iproute2's indented form. An inet6 link-local
+gateway (`fe80::`) requires `dev`, which the kernel enforces.
 
 Routes added here live in the kernel routing table.
 

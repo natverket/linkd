@@ -63,6 +63,18 @@ static int fail_op(const char *ctx) {
   return 1;
 }
 
+// iproute2 emits these two family errors from get_addr verbatim, not through
+// strerror; reproduce them exactly (rc 1 family conflict, rc 2 no RTA_VIA)
+static int fail_addr_family(int family, const char *lit) {
+  fprintf(stderr, "Error: %s address is expected rather than \"%s\".\n", family == AF_INET6 ? "inet6" : "inet", lit);
+  return 1;
+}
+
+static int fail_no_via(void) {
+  fprintf(stderr, "Error: IPv6 does not support RTA_VIA attribute.\n");
+  return 2;
+}
+
 // --- growing record lists (dump targets) ---
 
 static void *push_rec(void **arr, int *n, int *cap, size_t sz) {
@@ -1275,22 +1287,17 @@ static int ip_route_modify(int how, int argc, const char **argv) {
       (req.type == RTN_LOCAL || req.type == RTN_BROADCAST || req.type == RTN_NAT || req.type == RTN_ANYCAST))
     req.table = RT_TABLE_LOCAL;
   {
-    // family conflicts exit 1 ("inet address is expected"), iproute2 semantics
+    // family conflict -> "<inet|inet6> address is expected" (rc 1); a token
+    // pinned to v4 on an inet6 route has no RTA_VIA form and exits 2
     int vf = req.via_family ? req.via_family : req.family;
-    if (req.family == AF_INET6 && req.via_family == AF_INET) return usage_err("route: IPv6 does not support RTA_VIA");
-    if ((req.dst && !fam_ok(req.family, req.dst)) || (req.via && !fam_ok(vf, req.via)) ||
-        (req.src && !fam_ok(req.family, req.src))) {
-      errno = EAFNOSUPPORT;
-      return fail_op(what);
-    }
+    if (req.family == AF_INET6 && req.via_family == AF_INET) return fail_no_via();
+    if (req.dst && !fam_ok(req.family, req.dst)) return fail_addr_family(req.family, req.dst);
+    if (req.via && !fam_ok(vf, req.via)) return fail_addr_family(vf, req.via);
+    if (req.src && !fam_ok(req.family, req.src)) return fail_addr_family(req.family, req.src);
     for (int i = 0; i < req.nh_n; i++) {
       int nf = req.nh[i].via_family ? req.nh[i].via_family : req.family;
-      if (req.family == AF_INET6 && req.nh[i].via_family == AF_INET)
-        return usage_err("route: IPv6 does not support RTA_VIA");
-      if (req.nh[i].via && !fam_ok(nf, req.nh[i].via)) {
-        errno = EAFNOSUPPORT;
-        return fail_op(what);
-      }
+      if (req.family == AF_INET6 && req.nh[i].via_family == AF_INET) return fail_no_via();
+      if (req.nh[i].via && !fam_ok(nf, req.nh[i].via)) return fail_addr_family(nf, req.nh[i].via);
       if (!req.nh[i].via && !req.nh[i].dev) return usage_err("route: nexthop needs via or dev");
     }
   }

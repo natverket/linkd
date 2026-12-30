@@ -202,8 +202,9 @@ scenario() {
   expect_out "File exists" "duplicate v6 default names EEXIST"
   ipx 1 route add default via inet6 fe80::1 dev d0
   ipx 1 route add 10.61.0.0/16 via fe80::1 dev d0 # oracle rc 1, "inet address is expected"
-  expect_out "Address family" "v4 dest rejects v6 gateway"
+  expect_out "inet address is expected" "v4 dest rejects v6 gateway"
   ipx 1 route add 10.62.0.0/16 via inet6 10.60.0.254 dev d0 # token vs literal family conflict
+  expect_out "inet6 address is expected" "gateway token must match its literal"
   ipx 0 -6 route del default
   ipx 0 route add local 10.9.9.0/24 dev lo table local
   out=""
@@ -402,9 +403,12 @@ scenario() {
     fail "indented multipath rendering differs from oracle"
   fi
   echo "PASS: indented nexthop block matches iproute2"
-  # oracle: RTA_VIA exists for AF_INET only; implicit mismatch exits 1
+  # oracle messages: an inet gateway on an inet6 route has no RTA_VIA form (rc 2);
+  # a gateway literal contradicting the route family exits 1
   ipx 2 route add 2001:db8:77::/64 via inet 10.0.0.2 dev d0
-  ipx 1 route add 2001:db8:77::/64 via 10.0.0.2 dev d0
+  expect_out "does not support RTA_VIA" "inet gateway on inet6 route exits 2"
+  ipx 1 route add 2001:db8:78::/64 via 10.0.0.2 dev d0
+  expect_out "inet6 address is expected" "v4 gateway on inet6 route exits 1"
   ipx 0 route add 2001:db8:76::/64 via inet6 2001:db8:45::2 dev c_x1
   out=""
   ipx 0 -6 route show
