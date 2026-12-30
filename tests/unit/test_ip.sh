@@ -647,9 +647,10 @@ EOF
   gone br0.10
   echo "PASS: ifdown br0.10 -> vlan removed"
   if [ "${vxlan_ok}" = 1 ]; then
-    ifdx 0 vxlan0
+    # system ip, not the ifdown tool: the mirror event alone must remove it
+    ip link set vxlan0 down
     gone vxlan0
-    echo "PASS: ifdown vxlan0 -> vxlan removed"
+    echo "PASS: vxlan0 removed by an external link-down event"
   fi
   if [ "${bond_ok}" = 1 ]; then
     ifdx 0 bond0
@@ -660,7 +661,10 @@ EOF
       fi
     done
     echo "PASS: ifdown bond0 -> bond removed, b1/b2 released"
-    ifdx 1 bond0 # gone: no such device, teardown stays idempotent
+    ifdx 1 bond0 # gone: no such device
+    if ip link show bond0 >/dev/null 2>&1; then
+      fail "ifdown bond0 twice: device reappeared"
+    fi
   fi
   ifdx 0 br0
   gone br0
