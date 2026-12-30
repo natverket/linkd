@@ -717,6 +717,16 @@ EOF
   ip -o link show w0 | grep -q 'master br9' || fail "retained bridge stanza lost its port: $(ip -o link show w0)"
   echo "PASS: retained stanzas kept lo addressing and br9's port"
 
+  # unparseable config: reload answers the error, removes nothing
+  cat > "${T}/interfaces" <<'EOF'
+auto lo
+iface lo
+    bond-nosuchopt 1
+EOF
+  reloadx 1
+  ip link show br9 >/dev/null 2>&1 || fail "failed reload removed br9"
+  echo "PASS: failed reload removed no devices"
+
   kill -0 "${dpid}" 2>/dev/null || fail "daemon died during stanza teardown"
   echo "PASS: daemon survived stanza teardown (both removal paths)"
 
