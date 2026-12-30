@@ -110,8 +110,12 @@ is brought up by the daemon and configured the same way.
 kernel holds it, and does not consult the daemon.
 
 `ifreload` asks the running daemon to re-read all configuration and reconfigure
-every interface toward it. It reports the outcome: a failed reload exits
-non-zero.
+every interface toward it. Kinds the configuration dropped lose their devices:
+a `bridge-*`, `bond-*`, `vxlan-*`, `vlan-id` or `vrf` stanza owns the device it
+creates, so removing the stanza releases the device's members and removes it.
+Interfaces the configuration only addresses keep their kernel state, as do
+devices no stanza declares. `ifreload` reports the outcome: a failed reload
+exits non-zero.
 
     ifreload
 

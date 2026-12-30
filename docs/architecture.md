@@ -172,9 +172,25 @@ Up event for an interface named in the config:
 Down event:
 
     pre-down hooks -> stop dhcp client -> link down, which flushes the
-    addresses and routes in the kernel -> remove the device the stanza
-    created (a bond releases its slaves first; a vxlan is deleted) ->
-    post-down hooks
+    addresses and routes in the kernel -> delete the device for a bond (after
+    releasing its slaves) or a vxlan -> post-down hooks
+
+Reload:
+
+    detach the model -> re-read both config layers -> remove the devices of
+    the kind stanzas the new config lacks -> apply the new model -> free the
+    detached model
+
+A stanza that creates a device by kind (`vlan-id`, `bridge-*`, `vrf`,
+`bond-*`, `vxlan-*`) makes that device linkd-owned, and a dropped stanza takes
+its device with it: the slaves or ports are released first, dependents go
+before the devices they are built on, and an already-absent device is not an
+error. Devices linkd only addresses (physical interfaces, and stanzas with
+addressing alone) keep everything the kernel holds, and a device no stanza
+declares is never removed. A kind device that already existed when its stanza
+was first read is owned in the same way. A configuration that fails to load
+removes nothing. The initial apply at boot is not a reload: nothing counts as
+dropped there.
 
 `ifup`/`ifdown` reach these paths through the kernel: they set the link's admin
 state, and the event loop does the rest. A hook is `execve`'d with argv from the
