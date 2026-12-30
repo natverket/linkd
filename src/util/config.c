@@ -106,9 +106,8 @@ struct cfg_parse_ctx {
   void          *user;
 };
 
-// dir before the first magic char: ENOENT there = absent include directory,
-// which globs as empty. glob(GLOB_ERR) aborts on an absent dir whatever
-// errfunc returns
+// dir before the first magic char; ENOENT there = absent include directory
+// glob(GLOB_ERR) aborts on an absent dir whatever errfunc returns
 static int glob_dir_absent(const char *pat) {
   const char *magic = strpbrk(pat, "*?[");
   size_t      len   = magic ? (size_t)(magic - pat) : strlen(pat);
