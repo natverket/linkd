@@ -661,6 +661,13 @@ static int bond_name_eq(const char *a, const char *b) {
   return *a == *b;
 }
 
+static const struct bond_opt_def *bond_opt_lookup(const char *name) {
+  for (size_t i = 0; i < sizeof(bond_opts) / sizeof(bond_opts[0]); i++) {
+    if (bond_name_eq(bond_opts[i].name, name)) return &bond_opts[i];
+  }
+  return NULL;
+}
+
 static int enum_value(const char *const *names, const char *value, uint32_t *out) {
   for (int i = 0; names[i]; i++) {
     if (!strcmp(names[i], value)) {
@@ -671,26 +678,55 @@ static int enum_value(const char *const *names, const char *value, uint32_t *out
   return -1;
 }
 
+// number, or enum name from def->values, limited to def->size bytes.
+// 0 ok, -2 bad text (EINVAL) or over width (ERANGE)
+static int bond_opt_value(const struct bond_opt_def *def, const char *value, uint32_t *out) {
+  char         *end;
+  unsigned long n = strtoul(value, &end, 0);
+  uint32_t      v;
+
+  if (*end) {
+    if (!def->values || enum_value(def->values, value, &v) != 0) {
+      errno = EINVAL;
+      return -2;
+    }
+  } else {
+    v = (uint32_t)n;
+  }
+  if (def->size < 4 && v > (0xffffffffu >> (32 - def->size * 8))) {
+    errno = ERANGE;
+    return -2;
+  }
+  *out = v;
+  return 0;
+}
+
+int rtnl_bond_opt_check(const char *name, const char *value) {
+  const struct bond_opt_def *def;
+  uint32_t                   v;
+
+  if (!name || !value) return -1;
+  def = bond_opt_lookup(name);
+  if (!def) return -1;
+  if (def->is_dev) return 0; // device options resolve to an ifindex at apply
+  return bond_opt_value(def, value, &v);
+}
+
 int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *value) {
-  const struct bond_opt_def *def = NULL;
+  const struct bond_opt_def *def;
+  uint32_t                   v;
 
   if (!cfg || !name || !value || cfg->bond_n >= RTNL_BOND_MAX_OPTS) {
     errno = EINVAL;
     return -1;
   }
-  for (size_t i = 0; i < sizeof(bond_opts) / sizeof(bond_opts[0]); i++) {
-    if (bond_name_eq(bond_opts[i].name, name)) {
-      def = &bond_opts[i];
-      break;
-    }
-  }
+  def = bond_opt_lookup(name);
   if (!def) {
     log_error("rtnl: bond: unknown option %s", name);
     errno = EINVAL;
     return -1;
   }
 
-  uint32_t v;
   if (def->is_dev) {
     unsigned idx = if_nametoindex(value);
     if (!idx) {
@@ -698,22 +734,9 @@ int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *v
       return -3;
     }
     v = idx;
-  } else {
-    char         *end;
-    unsigned long n = strtoul(value, &end, 0);
-    if (*end) {
-      if (!def->values || enum_value(def->values, value, &v) != 0) {
-        log_error("rtnl: bond option %s: bad value %s", name, value);
-        errno = EINVAL;
-        return -2;
-      }
-    } else {
-      v = (uint32_t)n;
-    }
-    if (def->size < 4 && v > (0xffffffffu >> (32 - def->size * 8))) {
-      errno = ERANGE;
-      return -2;
-    }
+  } else if (bond_opt_value(def, value, &v) != 0) {
+    log_error("rtnl: bond option %s: bad value %s", name, value);
+    return -2;
   }
 
   cfg->bond[cfg->bond_n].attr = def->attr;
@@ -721,6 +744,38 @@ int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *v
   cfg->bond[cfg->bond_n].val  = v;
   cfg->bond_n++;
   return 0;
+}
+
+// apply bond options to an existing bond: indexed RTM_NEWLINK with
+// IFLA_LINKINFO kind "bond" and the options in IFLA_INFO_DATA (bond_changelink)
+int rtnl_bond_opts_set(const char *name, const struct rtnl_link_new *cfg) {
+  unsigned          ifindex = if_nametoindex(name);
+  char              buf[NL_BUFSZ];
+  struct nlmsghdr  *nh = (struct nlmsghdr *)buf;
+  struct ifinfomsg *ifi;
+  int               nest, n2;
+
+  if (!ifindex || !cfg || cfg->bond_n <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len   = NLMSG_LENGTH(sizeof(*ifi));
+  nh->nlmsg_type  = RTM_NEWLINK;
+  nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+  ifi             = NLMSG_DATA(nh);
+  ifi->ifi_family = AF_UNSPEC;
+  ifi->ifi_index  = ifindex;
+  nest            = addattr_nested_start(nh, sizeof(buf), IFLA_LINKINFO);
+  if (nest < 0) return -1;
+  addattr_l(nh, sizeof(buf), IFLA_INFO_KIND, "bond", 5);
+  n2 = addattr_nested_start(nh, sizeof(buf), IFLA_INFO_DATA);
+  if (n2 < 0) return -1;
+  for (int i = 0; i < cfg->bond_n; i++)
+    addattr_l(nh, sizeof(buf), cfg->bond[i].attr, &cfg->bond[i].val, cfg->bond[i].size);
+  addattr_nested_end(nh, n2);
+  addattr_nested_end(nh, nest);
+  return rtnl_talk(nh);
 }
 
 static int linkinfo_fill_vxlan(struct nlmsghdr *nh, int maxlen, const struct rtnl_link_new *cfg) {

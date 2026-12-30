@@ -231,6 +231,13 @@ struct rtnl_link_new {
 // option, -2 bad value, -3 device not found (errno set).
 int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *value);
 
+// validate a bond option name/value without a device: 0 ok, -1 unknown
+// option, -2 bad value; device-name options pass on name alone
+int rtnl_bond_opt_check(const char *name, const char *value);
+
+// apply cfg->bond[] options to an existing bond device (bond_changelink)
+int rtnl_bond_opts_set(const char *name, const struct rtnl_link_new *cfg);
+
 // RTM_NEWLINK CREATE|EXCL; requires name and kind.
 int rtnl_link_add(const struct rtnl_link_new *cfg);
 int rtnl_link_del(const char *name);
