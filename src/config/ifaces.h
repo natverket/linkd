@@ -69,6 +69,9 @@ bool iface_is_bridge(const struct linkd_iface *ifc);
 bool iface_is_vrf(const struct linkd_iface *ifc);
 bool iface_is_bond(const struct linkd_iface *ifc);
 bool iface_is_vxlan(const struct linkd_iface *ifc);
+// device the daemon creates by kind: vlan (raw device known), vrf, bond,
+// vxlan, bridge
+bool iface_is_kind_device(const struct linkd_iface *ifc);
 bool iface_method_is(const struct linkd_iface *ifc, const char *method);
 
 void ifaces_register(void);
@@ -79,6 +82,8 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
 struct linkd_iface *ifaces_list(void);
 struct linkd_iface *ifaces_find(const char *name);
 void                ifaces_free(void);
+struct linkd_iface *ifaces_detach(void);
+void                ifaces_free_list(struct linkd_iface *list);
 void                ifaces_set_auto(const char *name, int flag);
 
 #endif // __LINKD_CONFIG_IFACES_H__

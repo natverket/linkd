@@ -22,6 +22,7 @@ mkdir -p "${T}/varrun"
 ln -s "${BIN}" "${T}/ip"
 ln -s "${BIN}" "${T}/route"
 ln -s "${BIN}" "${T}/ifdown"
+ln -s "${BIN}" "${T}/ifreload"
 
 cat > "${T}/interfaces" <<'EOF'
 auto lo
@@ -32,6 +33,19 @@ auto br0
 iface br0
     address 10.30.0.1/24
     bridge-ports v0
+
+auto br0.10
+iface br0.10
+    vlan-raw-device br0
+    vlan-id 10
+
+auto br9
+iface br9
+    bridge-ports w0
+
+auto s0
+iface s0
+    address 10.42.0.1/24
 EOF
 cat > "${T}/linkd.cnf" <<EOF
 config_iface ${T}/interfaces
@@ -61,6 +75,17 @@ rtx() {
   echo "PASS: route $* -> rc ${rc}"
 }
 expect_out() { assert_contains "${out}" "$1" "$2"; }
+# reloadx <want-rc>; multicall ifreload -> daemon reload over the control socket
+reloadx() {
+  want=$1
+  rc=0
+  out=$("${T}/ifreload" 2>&1) || rc=$?
+  if [ "${rc}" != "${want}" ]; then
+    echo "last output: ${out}" >&2
+    fail "ifreload: rc want ${want} got ${rc}"
+  fi
+  echo "PASS: ifreload -> rc ${rc}"
+}
 # ifdx <want-rc> IF; multicall ifdown (clears IFF_UP; daemon tears down on event)
 ifdx() {
   want=$1; shift
@@ -85,6 +110,8 @@ scenario() {
   # seed devices: veth pair + dummy, then the daemon creates and addresses br0
   ip link add v0 type veth peer name v1
   ip link add d0 type dummy
+  ip link add s0 type dummy
+  ip link add w0 type dummy
 
   # stanza devices need their modules; absent = skip with the kernel's reason
   bond_ok=1
@@ -615,6 +642,81 @@ EOF
     fi
     echo "PASS: vxlan0 removed by the daemon link-down event"
   fi
+  # --- reload: dropped stanzas, ownership rule ---
+  # teardown above deleted the devices while their stanzas stayed: a reload
+  # from the unchanged config recreates them
+  if [ "${bond_ok}" = 1 ] && [ "${vxlan_ok}" = 1 ]; then
+    reloadx 0
+    ip link show bond0 >/dev/null 2>&1 || fail "reload did not re-create bond0"
+    ip link show vxlan0 >/dev/null 2>&1 || fail "reload did not re-create vxlan0"
+    ip -o link show b1 | grep -q 'master bond0' || fail "reload did not re-enslave b1"
+    echo "PASS: reload recreated bond0/vxlan0, re-enslaved b1"
+  fi
+
+  # devices no stanza ever declared: never linkd-owned
+  ip link add m0 type dummy
+  outb=0
+  if [ "${bond_ok}" = 1 ]; then
+    ip link add outb type bond || outb=1
+  fi
+
+  # dropped: bond0, vxlan0, br0, br0.10, s0; retained: lo, br9
+  cat > "${T}/interfaces" <<'EOF'
+auto lo
+iface lo
+    address 127.0.0.1/8
+
+auto br9
+iface br9
+    bridge-ports w0
+EOF
+  reloadx 0
+  for gone in bond0 vxlan0 br0 br0.10; do
+    if [ "${gone}" = bond0 ] && [ "${bond_ok}" != 1 ]; then continue; fi
+    if [ "${gone}" = vxlan0 ] && [ "${vxlan_ok}" != 1 ]; then continue; fi
+    if ip link show "${gone}" >/dev/null 2>&1; then
+      fail "reload kept ${gone} after its stanza was dropped"
+    fi
+  done
+  echo "PASS: reload removed the devices of the dropped kind stanzas"
+
+  # removal order from the daemon log: dependent before underlay
+  seq=$(sed -n 's/.*reload: \([^ ]*\) stanza dropped.*/\1/p' "${T}/linkd.log" | tr '\n' ' ')
+  pos_a=$(printf '%s\n' "${seq}" | tr ' ' '\n' | grep -nxF br0.10 | cut -d: -f1)
+  pos_b=$(printf '%s\n' "${seq}" | tr ' ' '\n' | grep -nxF br0 | cut -d: -f1)
+  if [ -z "${pos_a}" ] || [ -z "${pos_b}" ] || [ "${pos_a}" -ge "${pos_b}" ]; then
+    fail "removal order, dependent before underlay: ${seq}"
+  fi
+  echo "PASS: reload removed br0.10 before its underlay br0"
+
+  # released members survive, unenslaved
+  released=v0
+  if [ "${bond_ok}" = 1 ]; then released="b1 b2 ${released}"; fi
+  for m in ${released}; do
+    ip link show "${m}" >/dev/null 2>&1 || fail "reload removed the released member ${m}"
+    if ip -o link show "${m}" | grep -q 'master '; then
+      fail "${m} still enslaved after its master's stanza was dropped"
+    fi
+  done
+  echo "PASS: released slaves and bridge ports survive, no master left"
+
+  # s0: addressing-only stanza dropped; interface and address untouched
+  ip -o addr show dev s0 | grep -qF '10.42.0.1/24' \
+    || fail "dropped non-kind stanza touched s0: $(ip -o addr show dev s0)"
+  echo "PASS: dropped non-kind stanza left s0 addressing untouched"
+
+  # no stanza: untouched devices survive; retained stanza keeps its device
+  ip link show m0 >/dev/null 2>&1 || fail "reload removed m0 (no stanza)"
+  if [ "${outb}" = 0 ]; then
+    ip link show outb >/dev/null 2>&1 || fail "reload removed outb (bond, no stanza)"
+    echo "PASS: stanza-less devices survive reload (m0 dummy, outb bond)"
+  else
+    echo "PASS: stanza-less dummy survives reload (m0; bond module absent)"
+  fi
+  ip -o addr show dev lo | grep -qF '127.0.0.1/8' || fail "retained stanza lost lo's address"
+  ip -o link show w0 | grep -q 'master br9' || fail "retained bridge stanza lost its port: $(ip -o link show w0)"
+  echo "PASS: retained stanzas kept lo addressing and br9's port"
+
   kill -0 "${dpid}" 2>/dev/null || fail "daemon died during stanza teardown"
   echo "PASS: daemon survived stanza teardown (both removal paths)"
 

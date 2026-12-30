@@ -59,6 +59,12 @@ bool iface_is_vrf(const struct linkd_iface *ifc) {
   return ifc && ifc->vrf_table >= 0;
 }
 
+bool iface_is_kind_device(const struct linkd_iface *ifc) {
+  if (!ifc) return false;
+  if (ifc->vlan_id >= 0) return ifc->vlan_raw_device || strchr(ifc->name, '.') != NULL;
+  return iface_is_vrf(ifc) || iface_is_bond(ifc) || iface_is_vxlan(ifc) || iface_is_bridge(ifc);
+}
+
 // NULL method means static
 bool iface_method_is(const struct linkd_iface *ifc, const char *method) {
   if (!ifc) return false;
@@ -115,8 +121,8 @@ void ifaces_set_auto(const char *name, int flag) {
   ifaces_tail = cur;
 }
 
-void ifaces_free(void) {
-  struct linkd_iface *cur = ifaces;
+void ifaces_free_list(struct linkd_iface *list) {
+  struct linkd_iface *cur = list;
   struct linkd_iface *next;
   struct iface_addr  *a, *anext;
   while (cur) {
@@ -157,8 +163,18 @@ void ifaces_free(void) {
     free(cur);
     cur = next;
   }
-  ifaces      = NULL;
-  ifaces_tail = NULL;
+}
+
+// detach the model: caller owns the list until ifaces_free_list
+struct linkd_iface *ifaces_detach(void) {
+  struct linkd_iface *list = ifaces;
+  ifaces                   = NULL;
+  ifaces_tail              = NULL;
+  return list;
+}
+
+void ifaces_free(void) {
+  ifaces_free_list(ifaces_detach());
 }
 
 static void iface_add_addr(struct linkd_iface *iface, const char *addr, const char *netmask) {

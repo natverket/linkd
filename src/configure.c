@@ -56,8 +56,8 @@ static void bond_for_each_slave(const char *slaves, const char *bond) {
   free(list);
 }
 
-// stanza-created devices (bond, vxlan) are removed on teardown; absent is
-// not an error (boot reconcile, repeated events)
+// stanza-created devices on teardown; absent is not an error (boot reconcile,
+// repeated events)
 static void iface_del_created(const char *ifname) {
   if (!if_nametoindex(ifname)) return;
   if (rtnl_link_del(ifname) != 0) log_error("configure: delete %s failed: %s", ifname, strerror(errno));
@@ -194,10 +194,10 @@ void iface_configure(const char *ifname) {
   if (iface->post_up) run_hook(iface->post_up);
 }
 
-// kernel flushes addrs/routes on link-down; created devices are removed too
-void iface_teardown(const char *ifname) {
-  struct linkd_iface *iface = ifaces_find(ifname);
-  if (!iface) return;
+// kernel flushes addrs/routes on link-down; deleting a master releases members
+// remove_device: dropped stanza, kind device deleted
+static void iface_down(const struct linkd_iface *iface, int remove_device) {
+  const char *ifname = iface->name;
 
   if (iface->pre_down && run_hook(iface->pre_down) != 0) return;
   dhcp_stop(ifname);
@@ -207,6 +207,17 @@ void iface_teardown(const char *ifname) {
     iface_del_created(ifname);
   } else if (iface_is_vxlan(iface)) {
     iface_del_created(ifname);
+  } else if (remove_device && iface_is_kind_device(iface)) {
+    iface_del_created(ifname);
   }
   if (iface->post_down) run_hook(iface->post_down);
+}
+
+void iface_teardown(const char *ifname) {
+  struct linkd_iface *iface = ifaces_find(ifname);
+  if (iface) iface_down(iface, 0);
+}
+
+void iface_teardown_removed(const struct linkd_iface *iface) {
+  if (iface) iface_down(iface, 1);
 }
