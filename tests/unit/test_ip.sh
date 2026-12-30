@@ -96,6 +96,15 @@ gone() {
   done
   if ip link show "$1" >/dev/null 2>&1; then fail "device $1 still present"; fi
 }
+# stay DEV: survive the settled event window (deletion is event-driven)
+stay() {
+  i=0
+  while [ "${i}" -lt 10 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! ip link show "$1" >/dev/null 2>&1; then fail "device $1 was removed"; fi
+}
 # reloadx <want-rc>; multicall ifreload -> daemon reload over the control socket
 reloadx() {
   want=$1
@@ -673,20 +682,20 @@ EOF
   echo "PASS: ifdown br0 -> bridge removed, port v0 released and kept"
   # not a kind stanza: down only, never deleted
   ifdx 0 s0
-  ip link show s0 >/dev/null 2>&1 || fail "ifdown deleted s0 (non-kind stanza)"
+  stay s0
   if ip -o link show s0 | grep -qE '^[0-9]+: s0: <[^>]*[,<]UP'; then
     fail "ifdown left s0 admin-up: $(ip -o link show s0)"
   fi
   echo "PASS: ifdown s0 -> non-kind stanza, device kept, down only"
   # br* name fallback on a device linkd never created: configured, not owned
   ifdx 0 brX
-  ip link show brX >/dev/null 2>&1 || fail "ifdown deleted brX (name match, no kind directive)"
+  stay brX
   if ip -o link show brX | grep -qE '^[0-9]+: brX: <[^>]*[,<]UP'; then
     fail "ifdown left brX admin-up: $(ip -o link show brX)"
   fi
   echo "PASS: ifdown brX -> name-matched stanza, device kept, down only"
   ip link set v1 down
-  ip link show v1 >/dev/null 2>&1 || fail "link-down event removed v1 (no stanza)"
+  stay v1
   echo "PASS: stanza-less device survives a link-down event (v1)"
 
   # --- reload: dropped stanzas, ownership rule ---
