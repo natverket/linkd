@@ -52,7 +52,9 @@ Configuration
 
 A missing file is not an error; the defaults above apply. Patterns are expanded
 by `source`, so a pattern that matches nothing is fine, since a system with no
-drop-ins is normal.
+drop-ins is normal. A missing include directory is empty: patterns may name
+directories that do not exist. A directory that exists but cannot be read is a
+named failure.
 
 When `/etc/linkd.cnf` does not exist, `/etc/linkd/*.cnf` is read instead. This
 lets a package configure linkd for a component it ships without owning the main

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "finwo/cnfparse.h"
 #include "finwo/cnfparse_registry.h"
@@ -105,6 +106,31 @@ struct cfg_parse_ctx {
   void          *user;
 };
 
+// dir before the first magic char: ENOENT there = absent include directory,
+// which globs as empty. glob(GLOB_ERR) aborts on an absent dir whatever
+// errfunc returns
+static int glob_dir_absent(const char *pat) {
+  const char *magic = strpbrk(pat, "*?[");
+  size_t      len   = magic ? (size_t)(magic - pat) : strlen(pat);
+  const char *slash = NULL;
+  const char *p;
+  struct stat st;
+  char       *dir;
+  int         absent;
+
+  for (p = pat; p < pat + len; p++)
+    if (*p == '/') slash = p;
+  if (!slash || slash == pat) return 0;
+
+  dir = malloc((size_t)(slash - pat) + 1);
+  if (!dir) return 0;
+  memcpy(dir, pat, (size_t)(slash - pat));
+  dir[slash - pat] = '\0';
+  absent           = stat(dir, &st) != 0 && errno == ENOENT;
+  free(dir);
+  return absent;
+}
+
 // source: glob + recursive parse; source-directory (udata_reg=1):
 // <dir>/* glob + run-parts filter, 1 arg
 static struct cnf_directive *
@@ -155,7 +181,7 @@ cfg_handle_source(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *ud
       strtmp = malloc(strlen(arg) + strlen(suffix) + 1);
       sprintf(strtmp, "%s%s", arg, suffix);
     }
-    globrc = glob(strtmp, globflags, NULL, &globbuf);
+    globrc = glob_dir_absent(strtmp) ? GLOB_NOMATCH : glob(strtmp, globflags, NULL, &globbuf);
     free(strtmp);
     // GLOB_NOMATCH: permitted empty pattern; other failures abort
     if (globrc != 0 && globrc != GLOB_NOMATCH) {

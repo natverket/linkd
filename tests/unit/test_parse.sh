@@ -228,6 +228,21 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/sd-empty" "${CFGDIR}" fail 2> "${TMPDIR}/
 fi
 assert_file_contains "${TMPDIR}/sd-empty.err" "argument is empty" "empty source-directory arg rejected"
 
+# missing include directory: empty, no error, no output
+cat > "${CFGDIR}/missing-dir" <<'EOF'
+source missing.d/*.cnf
+source missing.d/deeper/*.cnf
+source-directory missing.d
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/missing-dir" "${CFGDIR}" ok \
+    > "${TMPDIR}/md.out" 2> "${TMPDIR}/md.err"; then
+  echo "FAIL: missing include directory reported as an error" >&2; exit 1
+fi
+if [ -s "${TMPDIR}/md.err" ]; then
+  echo "FAIL: missing include directory logged: $(cat "${TMPDIR}/md.err")" >&2; exit 1
+fi
+echo "PASS: missing include directory empty, silent"
+
 # zero-arg bare source: globbuf must not be walked uninitialised
 cat > "${CFGDIR}/src-zeroarg" <<'EOF'
 source
@@ -237,10 +252,11 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/src-zeroarg" "${CFGDIR}" fail 2> "${TMPDI
 fi
 assert_file_contains "${TMPDIR}/src-zeroarg.err" "requires an argument" "zero-arg source rejected"
 
-# failing first glob under GLOB_ERR (missing directory -> GLOB_ABORTED):
-# globbuf from the failed call must not feed the match loop
-cat > "${CFGDIR}/src-globerr" <<'EOF'
-source nowhere-at-all/*
+# GLOB_ERR abort with errno != ENOENT (symlink loop: ELOOP): named failure,
+# no walk of the zeroed globbuf
+ln -sf loop "${TMPDIR}/loop"
+cat > "${CFGDIR}/src-globerr" <<EOF
+source ${TMPDIR}/loop/*
 EOF
 if ! "${TMPDIR}/test_parse" "${CFGDIR}/src-globerr" "${CFGDIR}" fail 2> "${TMPDIR}/src-globerr.err"; then
   echo "FAIL: GLOB_ERR-aborted source did not fail cleanly" >&2; exit 1
