@@ -127,8 +127,9 @@ surface under that rule.
   Debian-style `vxlan-id`, `vxlan-local-addr`, `vxlan-remote-addr`,
   `vxlan-dev`, `vxlan-port`, `vxlan-learning`, `vxlan-ttl`, the
   Debian/Cumulus-style `bond-mode`, `bond-slaves`, `bond-primary`,
-  `bond-miimon`, and the hooks
-  `pre-up`, `post-up`, `pre-down`, `post-down`, `up`, `down`.
+  `bond-miimon` and the rest of the `bond-*` family under the same-named
+  kernel bonding attributes, the legacy slave-side `bond-master`, and the
+  hooks `pre-up`, `post-up`, `pre-down`, `post-down`, `up`, `down`.
 - Dot notation implies a VLAN: `eth0.100` gets `vlan_id 100` without an explicit
   `vlan-raw-device`.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
@@ -136,17 +137,20 @@ surface under that rule.
   attributes `ip link add type vxlan` takes (see `docs/ip-command.md`): VNI
   from `vxlan-id`, optional unicast `vxlan-remote-addr` and
   `vxlan-local-addr`, underlay device `vxlan-dev`, UDP `vxlan-port` (default
-  4789), `vxlan-learning` on/off, `vxlan-ttl`. A VXLAN named by `auto` or
-  `allow-hotplug` is created when the daemon brings it up, like any other
-  device the config declares.
-- A stanza with `bond-mode`/`bond-slaves` describes a bonding master. The
-  configure procedure creates it through the kernel when the interface comes
-  up (type `bond`, mode attribute), then enslaves the `bond-slaves` members;
-  the remaining `bond-*` options map to their same-named kernel bonding
-  attributes (`bond-primary`, `bond-miimon`, and the rest), with unspecified
-  attributes keeping kernel defaults. A bond named by `auto` or
-  `allow-hotplug` is brought up like any other declared device, and members
-  come up under it.
+  4789), `vxlan-learning` yes/no, `vxlan-ttl`; options the stanza leaves out
+  keep their kernel defaults. A VXLAN named by `auto` or `allow-hotplug` is
+  created when the daemon brings it up, like any other device the config
+  declares.
+- A stanza with `bond-*` options describes a bonding master. The configure
+  procedure creates the device if it is absent (type `bond`, the options as
+  kind data) and otherwise applies the options to the live bond, then enslaves
+  the `bond-slaves` members; `bond-mode`, `bond-miimon`, `bond-primary` and
+  the remaining `bond-*` options name their kernel bonding attributes
+  directly, and attribute names treat `-` and `_` as equivalent. An unknown
+  bonding option or an invalid value fails the parse with a message.
+  `bond-master <bond>` is the legacy slave-side form: the interface joins the
+  named bond when it comes up. A bond named by `auto` or `allow-hotplug` is
+  brought up like any other declared device, and members come up under it.
 - `vrf-table auto` allocates a free table id; reserved ids (default, main,
   local) are rejected.
 
@@ -160,14 +164,17 @@ reconciliations, so boot, reload and hotplug share them.
 Up event for an interface named in the config:
 
     pre-up hooks -> create the device if the stanza declares one (vlan,
-    bridge, vrf, vxlan) -> addresses, broadcast, gateway
+    bridge, vrf, bond with its slaves, vxlan) -> addresses, broadcast,
+    gateway
     -> method: static completes; dhcp hands off to supervision
     -> post-up hooks
 
 Down event:
 
-    pre-down hooks -> stop dhcp client -> remove addresses and routes the
-    procedure added -> post-down hooks
+    pre-down hooks -> stop dhcp client -> link down, which flushes the
+    addresses and routes in the kernel -> remove the device the stanza
+    created (a bond releases its slaves first; a vxlan is deleted) ->
+    post-down hooks
 
 `ifup`/`ifdown` reach these paths through the kernel: they set the link's admin
 state, and the event loop does the rest. A hook is `execve`'d with argv from the
@@ -320,7 +327,7 @@ File map
 | `src/cli/linkd.c`                 | the daemon: startup order, task set                              |
 | `src/cli/ifup.c`, `ifdown.c`      | set or clear a link's `IFF_UP` over `rtnl.c`                     |
 | `src/cli/ifquery.c`               | read interface state from the kernel                             |
-| `src/cli/ifreload.c`, `linkctl.c` | control-socket JSON-RPC request senders                              |
+| `src/cli/ifreload.c`, `linkctl.c` | control-socket JSON-RPC request senders                          |
 | `src/cli/ip.c`, `route.c`         | iproute2 / route(8) tools over `rtnl.c`                          |
 | `src/config/daemon.[ch]`          | `/etc/linkd.cnf` grammar and defaults                            |
 | `src/config/ifaces.[ch]`          | `/etc/network/interfaces` grammar and model                      |

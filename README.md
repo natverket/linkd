@@ -62,6 +62,32 @@ existing `/etc/linkd.cnf`, is the whole configuration.
 `ip` and `route` read no configuration. `ifup`, `ifdown` and `ifquery` operate
 only on the kernel; the interfaces files are the daemon's input, not theirs.
 
+The interfaces files use the Debian ifupdown grammar, so an
+`/etc/network/interfaces` written for ifupdown works unmodified. Besides
+addressing, these option families declare devices the daemon creates and
+reconciles through the kernel: `vlan-id`/`vlan-raw-device` (implied by dot
+notation), `bridge-*`, `vrf`/`vrf-table`, the `vxlan-*` family, and the
+`bond-*` family:
+
+    auto bond0
+    iface bond0
+        address 10.40.0.1/24
+        bond-mode 802.3ad
+        bond-slaves eth1 eth2
+        bond-miimon 100
+
+    auto vxlan0
+    iface vxlan0
+        address 10.41.0.1/24
+        vxlan-id 4242
+        vxlan-local-addr 10.30.0.1
+        vxlan-remote-addr 10.30.0.2
+        vxlan-dev eth1
+
+`bond-slaves` enslaves the listed members; bringing the interface down releases
+and removes the device the stanza created. `docs/architecture.md` lists every
+option and its kernel attribute.
+
 
 Interface commands
 ------------------
