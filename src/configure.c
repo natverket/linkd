@@ -208,10 +208,9 @@ void iface_configure(const char *ifname) {
   if (iface->post_up) run_hook(iface->post_up);
 }
 
-// kernel flushes addrs/routes on link-down; deleting a master releases its
-// members. Explicit kind directive: device deleted (upstream: ifupdown2 addon
-// _down, bridge-utils delbr, vlan if-post-down hook). A `br*` name match or an
-// addressing-only stanza: down only
+// kernel flushes addrs/routes on link-down; a master delete releases members
+// explicit kind directive: device deleted (ifupdown2 addon _down, bridge-utils
+// delbr, vlan if-post-down hook). Name match, addressing-only: down only
 static void iface_down(const struct linkd_iface *iface) {
   const char *ifname = iface->name;
 

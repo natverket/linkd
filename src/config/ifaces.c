@@ -41,7 +41,7 @@ bool iface_is_vxlan(const struct linkd_iface *ifc) {
   return ifc && ifc->vxlan_id >= 0;
 }
 
-// `br` prefix: fallback only; explicit bridge-* wins; vlan/vrf excluded
+// `br` prefix: fallback only; explicit bridge-* wins; vlan/vrf/vxlan/bond/dummy excluded
 bool iface_is_bridge(const struct linkd_iface *ifc) {
   if (!ifc) return false;
   if (ifc->bridge_ports) return true;
@@ -548,8 +548,7 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
         iface->vrf_table = (int)v;
       }
     }
-    // `link-type` (ifupdown2 link addon): `dummy` only, other kinds keep
-    // their own option families
+    // `link-type` (ifupdown2 link addon); `dummy` only, other kinds excluded
     else if (!strcasecmp("link-type", sub->name) || !strcasecmp("link_type", sub->name)) {
       if (sub->argc != 1) {
         cfg_error("`link-type` expects 1 arg");

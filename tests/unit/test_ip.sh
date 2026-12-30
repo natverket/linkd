@@ -661,7 +661,7 @@ EOF
       fi
     done
     echo "PASS: ifdown bond0 -> bond removed, b1/b2 released"
-    ifdx 1 bond0 # gone: no such device
+    ifdx 1 bond0 # gone: ENODEV on the second call
     if ip link show bond0 >/dev/null 2>&1; then
       fail "ifdown bond0 twice: device reappeared"
     fi
