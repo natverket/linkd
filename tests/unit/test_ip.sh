@@ -240,7 +240,13 @@ EOF
   echo "PASS: daemon created dm0 from link-type dummy (oracle kind token)"
   o=$(ip -d -o link show stp0 2>&1) || fail "daemon did not create stp0: ${o}"
   printf '%s\n' "${o}" | grep -qF ' bridge ' || fail "stp0 -d snapshot has no bridge kind: ${o}"
-  echo "PASS: daemon created stp0 from the explicit bridge-stp option"
+  printf '%s\n' "${o}" | grep -qF 'stp_state 1' \
+    || fail "bridge-stp on did not flip stp_state on stp0: ${o}"
+  echo "PASS: daemon bridge-stp on flipped stp_state to 1 on stp0"
+  o=$(ip -d -o link show br0 2>&1) || fail "daemon did not create br0: ${o}"
+  printf '%s\n' "${o}" | grep -qF 'stp_state 0' \
+    || fail "stp_state not 0 on br0 without a bridge-stp option: ${o}"
+  echo "PASS: br0 (no bridge-stp) keeps stp_state 0, so the flip is the stanza's doing"
   ip -o addr show dev brX | grep -qF '10.45.0.1/24' \
     || fail "brX stanza not applied to the pre-existing device: $(ip -o addr show dev brX)"
   echo "PASS: addressing-only brX stanza applied, device kept as seeded"

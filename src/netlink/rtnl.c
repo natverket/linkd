@@ -522,7 +522,8 @@ int rtnl_bridge_set_stp(const char *name, bool on) {
   addattr_l(nh, sizeof(buf), IFLA_INFO_KIND, "bridge", 7);
   int nest2 = addattr_nested_start(nh, sizeof(buf), IFLA_INFO_DATA);
   if (nest2 < 0) return -1;
-  uint8_t stp = on ? 1 : 0;
+  // kernel uapi: IFLA_BR_STP_STATE is NLA_U32 (br_policy); u8 fails ERANGE
+  uint32_t stp = on ? 1 : 0;
   addattr_l(nh, sizeof(buf), IFLA_BR_STP_STATE, &stp, sizeof(stp));
   addattr_nested_end(nh, nest2);
   addattr_nested_end(nh, nest);
