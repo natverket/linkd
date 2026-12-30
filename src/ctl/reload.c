@@ -20,9 +20,9 @@ static int count_ifaces(void) {
   return n;
 }
 
-// old-model kind stanza absent from the reloaded model
+// old-model stanza with deletion rights, absent from the reloaded model
 static int stanza_dropped(const struct linkd_iface *cur) {
-  return iface_is_kind_device(cur) && !ifaces_find(cur->name);
+  return iface_owns_device(cur) && !ifaces_find(cur->name);
 }
 
 // underlay device of a stanza: vxlan-dev, vlan-raw-device; pending when it is
@@ -55,7 +55,7 @@ static void remove_dropped_stanzas(struct linkd_iface *old) {
   }
 }
 
-// dropped kind stanzas: removed before the re-apply
+// dropped stanzas: devices removed before the re-apply
 // re-apply idempotent: absent devices, already-applied state
 static JSON_Value *h_reload(const JSON_Value *params, int *err_code, const char **err_msg) {
   const struct linkd_daemon_cfg *dcfg;

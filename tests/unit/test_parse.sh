@@ -66,6 +66,10 @@ iface vxlan0
 auto dummy0
 iface dummy0
     link-type dummy
+
+auto br9
+iface br9
+    address 10.50.0.1/24
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -164,15 +168,24 @@ int main(int argc, char **argv) {
   }
 
   struct linkd_iface *dm = ifaces_find("dummy0");
-  if (!dm || !iface_is_dummy(dm) || !iface_is_kind_device(dm) || iface_is_bridge(dm)) {
+  if (!dm || !iface_is_dummy(dm) || !iface_owns_device(dm) || iface_is_bridge(dm)) {
     fprintf(stderr, "dummy0 missing or not a dummy kind device\n"); return 1;
   }
   if (dm->link_type && strcmp(dm->link_type, "dummy")) { fprintf(stderr, "link-type value wrong\n"); return 1; }
 
   // sourced file has no kind directive: not a device linkd owns
   struct linkd_iface *d1 = ifaces_find("dummy1");
-  if (!d1 || iface_is_kind_device(d1) || iface_is_dummy(d1)) {
+  if (!d1 || iface_owns_device(d1) || iface_is_dummy(d1)) {
     fprintf(stderr, "dummy1 must not be a kind device\n"); return 1;
+  }
+
+  struct linkd_iface *br = ifaces_find("br0");
+  if (!br || !iface_owns_device(br)) { fprintf(stderr, "br0 (bridge-ports) must be owned\n"); return 1; }
+
+  // br* name fallback: configured and created, never owned
+  struct linkd_iface *br9 = ifaces_find("br9");
+  if (!br9 || !iface_is_bridge(br9) || iface_owns_device(br9)) {
+    fprintf(stderr, "br9 must match by name yet own nothing\n"); return 1;
   }
 
   printf("parse ok: lo addrs %d, br0 ports %s, vlan %d, sourced dummy1, bond0/vxlan0/dummy0 ok\n",

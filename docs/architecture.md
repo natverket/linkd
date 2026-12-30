@@ -184,8 +184,11 @@ Down event:
     dummy is enough, the kernel releases what hangs off it) -> post-down hooks
 
 The same device policy covers a reload that drops a stanza. Ownership is the
-stanza, not the kernel: the daemon deletes a device because a kind stanza
-declared it, never because of what the device looks like. Physical NICs,
+stanza, not the kernel: only an explicit kind directive owns a device -
+`bridge-ports` or another `bridge-*` option, `bond-*`, `vxlan-id`,
+`vlan-id`/`vlan-raw-device` (dot notation counts, it states the VLAN),
+`vrf-table` or `link-type`. A name that merely matches the `br` prefix is a
+bridge for configuration and for creation, and is never deleted. Physical NICs,
 loopback, stanzas carrying nothing but addressing, and any device no stanza
 declares are brought down and left in place. Deleting a bond releases its
 slaves and deleting a bridge releases its ports.

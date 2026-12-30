@@ -73,9 +73,10 @@ bool iface_is_vrf(const struct linkd_iface *ifc);
 bool iface_is_bond(const struct linkd_iface *ifc);
 bool iface_is_vxlan(const struct linkd_iface *ifc);
 bool iface_is_dummy(const struct linkd_iface *ifc);
-// device the daemon creates by kind: vlan (raw device known), vrf, bond,
-// vxlan, bridge, dummy
-bool iface_is_kind_device(const struct linkd_iface *ifc);
+// device linkd may delete: explicit kind directive only (vlan with a known
+// raw device, bridge-*, vrf-table, bond-*, vxlan-id, link-type). A `br*` name
+// alone matches iface_is_bridge and is created, but owns nothing
+bool iface_owns_device(const struct linkd_iface *ifc);
 bool iface_method_is(const struct linkd_iface *ifc, const char *method);
 
 void ifaces_register(void);

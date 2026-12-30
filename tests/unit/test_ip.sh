@@ -47,6 +47,14 @@ auto dm0
 iface dm0
     link-type dummy
 
+auto stp0
+iface stp0
+    bridge-stp on
+
+auto brX
+iface brX
+    address 10.45.0.1/24
+
 auto s0
 iface s0
     address 10.42.0.1/24
@@ -125,6 +133,8 @@ scenario() {
   ip link add d0 type dummy
   ip link add s0 type dummy
   ip link add w0 type dummy
+  # pre-existing br*-named device, stanza carries addressing only
+  ip link add brX type dummy
 
   # stanza devices need their modules; absent = skip with the kernel's reason
   bond_ok=1
@@ -219,6 +229,12 @@ EOF
   o=$(ip -d -o link show dm0 2>&1) || fail "daemon did not create dm0: ${o}"
   printf '%s\n' "${o}" | grep -qF ' dummy ' || fail "dm0 -d snapshot has no dummy kind: ${o}"
   echo "PASS: daemon created dm0 from link-type dummy (oracle kind token)"
+  o=$(ip -d -o link show stp0 2>&1) || fail "daemon did not create stp0: ${o}"
+  printf '%s\n' "${o}" | grep -qF ' bridge ' || fail "stp0 -d snapshot has no bridge kind: ${o}"
+  echo "PASS: daemon created stp0 from the explicit bridge-stp option"
+  ip -o addr show dev brX | grep -qF '10.45.0.1/24' \
+    || fail "brX stanza not applied to the pre-existing device: $(ip -o addr show dev brX)"
+  echo "PASS: addressing-only brX stanza applied, device kept as seeded"
 
   ipx 0 link set dev d0 up
   ipx 0 link set d0 mtu 1450
@@ -624,6 +640,9 @@ EOF
   ifdx 0 dm0
   gone dm0
   echo "PASS: ifdown dm0 -> dummy removed"
+  ifdx 0 stp0
+  gone stp0
+  echo "PASS: ifdown stp0 -> bridge removed (explicit bridge-stp)"
   ifdx 0 br0.10
   gone br0.10
   echo "PASS: ifdown br0.10 -> vlan removed"
@@ -655,6 +674,13 @@ EOF
     fail "ifdown left s0 admin-up: $(ip -o link show s0)"
   fi
   echo "PASS: ifdown s0 -> non-kind stanza, device kept, down only"
+  # br* name fallback on a device linkd never created: configured, not owned
+  ifdx 0 brX
+  ip link show brX >/dev/null 2>&1 || fail "ifdown deleted brX (name match, no kind directive)"
+  if ip -o link show brX | grep -qE '^[0-9]+: brX: <[^>]*[,<]UP'; then
+    fail "ifdown left brX admin-up: $(ip -o link show brX)"
+  fi
+  echo "PASS: ifdown brX -> name-matched stanza, device kept, down only"
   ip link set v1 down
   ip link show v1 >/dev/null 2>&1 || fail "link-down event removed v1 (no stanza)"
   echo "PASS: stanza-less device survives a link-down event (v1)"
@@ -662,7 +688,7 @@ EOF
   # --- reload: dropped stanzas, ownership rule ---
   # stanzas retained, devices deleted: reload recreates
   reloadx 0
-  for dev in br0 br0.10 br9 dm0; do
+  for dev in br0 br0.10 br9 dm0 stp0 brX; do
     ip link show "${dev}" >/dev/null 2>&1 || fail "reload did not re-create ${dev}"
   done
   if ! ip -o link show v0 | grep -q 'master br0'; then
@@ -670,6 +696,9 @@ EOF
   fi
   if ! ip -o addr show dev s0 | grep -qF '10.42.0.1/24'; then
     fail "reload did not re-address s0: $(ip -o addr show dev s0)"
+  fi
+  if ! ip -o addr show dev brX | grep -qF '10.45.0.1/24'; then
+    fail "reload did not re-address brX: $(ip -o addr show dev brX)"
   fi
   echo "PASS: reload recreated the retained kind stanzas and their members"
   if [ "${bond_ok}" = 1 ]; then
@@ -691,7 +720,7 @@ EOF
     ip link add outb type bond || outb=1
   fi
 
-  # dropped: bond0, vxlan0, br0, br0.10, dm0, s0; retained: lo, br9
+  # dropped: bond0, vxlan0, br0, br0.10, dm0, stp0, s0, brX; retained: lo, br9
   cat > "${T}/interfaces" <<'EOF'
 auto lo
 iface lo
@@ -702,7 +731,7 @@ iface br9
     bridge-ports w0
 EOF
   reloadx 0
-  for dev in bond0 vxlan0 br0 br0.10 dm0; do
+  for dev in bond0 vxlan0 br0 br0.10 dm0 stp0; do
     if [ "${dev}" = bond0 ] && [ "${bond_ok}" != 1 ]; then continue; fi
     if [ "${dev}" = vxlan0 ] && [ "${vxlan_ok}" != 1 ]; then continue; fi
     if ip link show "${dev}" >/dev/null 2>&1; then
@@ -710,6 +739,12 @@ EOF
     fi
   done
   echo "PASS: reload removed the devices of the dropped kind stanzas"
+  ip link show brX >/dev/null 2>&1 \
+    || fail "reload deleted brX after its name-matched stanza was dropped"
+  if ! ip -o addr show dev brX | grep -qF '10.45.0.1/24'; then
+    fail "reload touched brX addressing: $(ip -o addr show dev brX)"
+  fi
+  echo "PASS: dropped name-matched stanza left brX and its address alone"
 
   # removal order from the daemon log: dependent before underlay
   seq=$(sed -n 's/.*reload: \([^ ]*\) stanza dropped.*/\1/p' "${T}/linkd.log" | tr '\n' ' ')

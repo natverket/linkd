@@ -65,10 +65,14 @@ bool iface_is_dummy(const struct linkd_iface *ifc) {
   return ifc && ifc->link_type && !strcasecmp(ifc->link_type, "dummy");
 }
 
-bool iface_is_kind_device(const struct linkd_iface *ifc) {
+// device linkd may delete: an explicit kind directive. The `br` name fallback
+// in iface_is_bridge configures and creates, but grants no deletion
+bool iface_owns_device(const struct linkd_iface *ifc) {
   if (!ifc) return false;
   if (ifc->vlan_id >= 0) return ifc->vlan_raw_device || strchr(ifc->name, '.') != NULL;
-  return iface_is_vrf(ifc) || iface_is_bond(ifc) || iface_is_vxlan(ifc) || iface_is_bridge(ifc) || iface_is_dummy(ifc);
+  if (ifc->bridge_ports || ifc->bridge_stp) return true;
+  if (ifc->bridge_vlan_aware >= 0) return true;
+  return iface_is_vrf(ifc) || iface_is_bond(ifc) || iface_is_vxlan(ifc) || iface_is_dummy(ifc);
 }
 
 // NULL method means static

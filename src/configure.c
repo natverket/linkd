@@ -209,8 +209,9 @@ void iface_configure(const char *ifname) {
 }
 
 // kernel flushes addrs/routes on link-down; deleting a master releases its
-// members. Kind stanza: device deleted (upstream: ifupdown2 addon _down,
-// bridge-utils delbr, vlan if-post-down hook). Non-kind stanza: down only
+// members. Explicit kind directive: device deleted (upstream: ifupdown2 addon
+// _down, bridge-utils delbr, vlan if-post-down hook). A `br*` name match or an
+// addressing-only stanza: down only
 static void iface_down(const struct linkd_iface *iface) {
   const char *ifname = iface->name;
 
@@ -218,7 +219,7 @@ static void iface_down(const struct linkd_iface *iface) {
   dhcp_stop(ifname);
   rtnl_link_down(ifname);
   if (iface_is_bond(iface) && iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
-  if (iface_is_kind_device(iface)) iface_del_created(ifname);
+  if (iface_owns_device(iface)) iface_del_created(ifname);
   if (iface->post_down) run_hook(iface->post_down);
 }
 

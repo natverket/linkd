@@ -111,9 +111,12 @@ is brought up by the daemon and configured the same way.
 On a down the daemon also removes the device a kind stanza created. That is the
 operator-visible result in Debian: ifupdown2 deletes the link of every kind its
 addons manage, and classic ifupdown does the same for a bridge or a VLAN through
-the `bridge-utils` and `vlan` post-down hooks. Interfaces the configuration only
-addresses - physical NICs, `lo`, a stanza with nothing but `address` lines - are
-brought down and never removed, and so is any device no stanza declares.
+the `bridge-utils` and `vlan` post-down hooks. Ownership follows the directive,
+never the name: a stanza naming a `br`-prefixed device it did not create is
+configured and brought down, and the device is left in place. Interfaces the
+configuration only addresses - physical NICs, `lo`, a stanza with nothing but
+`address` lines - are likewise brought down and never removed, and so is any
+device no stanza declares.
 
     ifup eth0
     ifdown eth0
