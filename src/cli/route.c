@@ -231,8 +231,8 @@ static int print_table_v4(const struct route_list *rl) {
       snprintf(ifn, sizeof(ifn), "*");
     v4_flags_text(r, fl, sizeof(fl));
     netmask_text(r->dst_len, mask, sizeof(mask));
-    // net-tools data widths: metric 7, ref 9, use 2 (columns mismatch the
-    // header; reproduced verbatim). Numeric mode: default prints 0.0.0.0.
+    // widths verbatim from net-tools: metric 7, ref 9, use 2, columns
+    // mismatching the header. Numeric mode: default prints 0.0.0.0
     printf(
       "%-16s%-16s%-16s%-6s%-7d%-9s%-2d%s\n",
       r->dst[0] ? r->dst : "0.0.0.0",

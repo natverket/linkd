@@ -288,7 +288,6 @@ printf 'iface bn1\n    bond-mode nosuchmode\n' | \
 # unknown bond option name: rejected against the same table
 printf 'iface bn2\n    bond-nosuchopt 1\n' | \
   parse_case bond-unknown "unknown bonding option" fail
-# bond-x and bond_x are the same option: underscore spellings parse
 cat > "${CFGDIR}/case-bond-alias" <<'EOF'
 iface bn3
     bond_xmit_hash_policy layer3+4

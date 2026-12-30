@@ -1,10 +1,8 @@
 #!/bin/sh
-# ip and route tools against a real kernel, in an isolated net namespace.
-# Seed devices come from the daemon path (bridge) and iproute2 (veth, dummy);
-# device creation, maddress, rule and multipath/via paths are exercised by the
-# tools under test and compared against iproute2 in the same namespace.
-# Kinds whose modules cannot load are skipped with an explicit reason.
-# Skips gracefully when namespaces are unavailable.
+# ip/route tools vs a real kernel, isolated netns
+# seeds: bridge via the daemon path, veth/dummy via iproute2
+# oracle: iproute2 and net-tools output in the same netns
+# unloadable kinds / no netns: explicit SKIP with reason
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "${HERE}/../.." && pwd)
@@ -556,8 +554,8 @@ EOF
   echo "PASS: v6 dest rejects v4 gateway"
 
   # diff the v4 table against the net-tools binary (not our printer): exercise
-  # unicast, host, default and reject rows. Compare order-insensitively because
-  # net-tools sorts its list while we print the kernel dump order.
+  # unicast, host, default and reject rows
+  # order-insensitive: net-tools sorts, kernel dump order here
   if command -v route >/dev/null 2>&1; then
     ip route add 10.70.0.0/16 via 10.0.0.254 dev d0
     ip route add 10.70.0.1 via 10.0.0.254 dev d0
@@ -580,8 +578,8 @@ EOF
   fi
 
   # --- stanza device teardown ---
-  # bond0: real multicall ifdown clears IFF_UP, the daemon's link-down event
-  # removes the device and releases the slaves; a second ifdown is idempotent.
+  # ifdown bond0: IFF_UP cleared -> daemon event removes device, releases
+  # slaves; second call rc 1
   if [ "${bond_ok}" = 1 ]; then
     ifdx 0 bond0
     i=0

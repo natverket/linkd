@@ -651,7 +651,6 @@ static const struct bond_opt_def bond_opts[] = {
   {"coupled_control", IFLA_BOND_COUPLED_CONTROL, 1, bond_lacp_active_tbl, 0},
 };
 
-// bond-x and bond_x are the same option; ifupdown spelling accepted
 static int bond_name_eq(const char *a, const char *b) {
   for (; *a && *b; a++, b++) {
     char ca = (*a == '-') ? '_' : *a;
@@ -2133,7 +2132,7 @@ int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req) {
   nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;
   frh             = NLMSG_DATA(nh);
   frh->family     = (unsigned char)req->family;
-  // add defaults to table lookup; del keeps UNSPEC so action only matches when asked
+  // add: default table lookup; del: UNSPEC = match only when table named
   frh->action = (unsigned char)(cmd == RTM_NEWRULE && !req->action ? FR_ACT_TO_TBL : req->action);
   if (req->invert) frh->flags |= FIB_RULE_INVERT;
 
