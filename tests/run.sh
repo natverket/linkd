@@ -1,14 +1,25 @@
 #!/bin/sh
 # tests/run.sh - run the linkd test suite.
 #
-#   ./tests/run.sh            everything
-#   ./tests/run.sh --unit     same (only unit tests exist here)
+#   ./tests/run.sh            unit suite (fast, never boots anything)
+#   ./tests/run.sh --unit     same
+#   ./tests/run.sh --integration   VM scenarios under tests/integration/
+#   ./tests/run.sh --all      both
 #
-# linkd's own tests never boot a machine. Anything that needs a running system
-# -- bridges, VLANs, VRFs, addressing against a real kernel -- is an
-# integration test under tests/integration/ and needs a Linux host.
+# linkd's own unit tests never boot a machine. Anything that needs a running
+# system -- bridges, VLANs, VRFs, addressing against a real kernel, a DHCP
+# client, QMP hotplug -- is an integration test under tests/integration/ and
+# needs a Linux host with qemu.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
+
+mode=${1:-unit}
+case "$mode" in
+  --unit|unit) mode=unit ;;
+  --integration|integration) mode=integration ;;
+  --all) mode=all ;;
+  *) echo "usage: $0 [--unit|--integration|--all]" >&2; exit 2 ;;
+esac
 
 fail=0
 run_one() {
@@ -22,10 +33,23 @@ run_one() {
   fi
 }
 
-for t in "${HERE}"/unit/*.sh; do
-  [ -e "$t" ] || continue
-  run_one "$t"
-done
+if [ "$mode" = unit ] || [ "$mode" = all ]; then
+  for t in "${HERE}"/unit/*.sh; do
+    [ -e "$t" ] || continue
+    run_one "$t"
+  done
+fi
+
+if [ "$mode" = integration ] || [ "$mode" = all ]; then
+  echo
+  echo "=== integration"
+  if sh "${HERE}/integration/run.sh"; then
+    echo "--- PASS integration"
+  else
+    echo "--- FAIL integration" >&2
+    fail=1
+  fi
+fi
 
 echo
 if [ "$fail" = "0" ]; then
