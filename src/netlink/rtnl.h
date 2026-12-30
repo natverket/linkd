@@ -105,7 +105,7 @@ int rtnl_addr_flush(const char *ifname);
 
 struct rtnl_nh_rec {
   char         gateway[64];
-  int          gw_family; // address family; route family for RTA_GATEWAY, else RTA_VIA
+  int          gw_family; // gateway family when it came from RTA_VIA; 0 for RTA_GATEWAY
   unsigned int oif;
   unsigned int weight; // rtnh_hops + 1
   int          onlink;
@@ -127,7 +127,7 @@ struct rtnl_route_rec {
   char               dst[64];   // empty = default (no RTA_DST)
   char               from[64];  // RTA_SRC text, empty if absent
   char               gateway[64];
-  int                gw_family; // 0 or family = RTA_GATEWAY; else RTA_VIA
+  int                gw_family; // gateway family when it came from RTA_VIA; 0 for RTA_GATEWAY
   char               prefsrc[64];
   unsigned int       oif;
   int                nh_n;

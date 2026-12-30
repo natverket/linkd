@@ -141,7 +141,7 @@ static void addattr_nested_end(struct nlmsghdr *n, int start) {
   rta->rta_len       = (char *)n + NLMSG_ALIGN(n->nlmsg_len) - (char *)rta;
 }
 
-// raw aligned bytes appended at the message tail (nest payload prefixes)
+// ifinfomsg follows the nlmsghdr before IFLA attrs
 static int addattr_raw(struct nlmsghdr *n, int maxlen, const void *data, int dlen) {
   int pad = NLMSG_ALIGN(dlen);
   if (NLMSG_ALIGN(n->nlmsg_len) + (unsigned)pad > (unsigned)maxlen) {
@@ -651,7 +651,7 @@ static const struct bond_opt_def bond_opts[] = {
   {"coupled_control", IFLA_BOND_COUPLED_CONTROL, 1, bond_lacp_active_tbl, 0},
 };
 
-// '-' and '_' interchangeable so ifupdown `bond-x` names match iproute2 opts
+// bond-x and bond_x are the same option; ifupdown spelling accepted
 static int bond_name_eq(const char *a, const char *b) {
   for (; *a && *b; a++, b++) {
     char ca = (*a == '-') ? '_' : *a;
@@ -999,7 +999,7 @@ static void lladdr_to_text(const unsigned char *a, int n, char *out, size_t len)
   }
 }
 
-// tunnel hw types carry endpoints, not macs: iproute2 prints them as addresses
+// gre prints endpoints as addresses; no link/ether line
 static void link_lladdr_to_text(int arptype, const unsigned char *a, int n, char *out, size_t len) {
   if ((arptype == ARPHRD_IPGRE || arptype == ARPHRD_TUNNEL || arptype == ARPHRD_SIT) && n == 4) {
     out[0] = '\0';
