@@ -220,8 +220,8 @@ struct rtnl_link_new {
   struct rtnl_bond_opt bond[RTNL_BOND_MAX_OPTS];
   int                  bond_n;
 
-  const char *tunnel_remote; // gre/gretap IFLA_IPTUN_REMOTE (v4)
-  const char *tunnel_local;  // IFLA_IPTUN_LOCAL
+  const char *tunnel_remote; // gre/gretap IFLA_GRE_REMOTE (v4)
+  const char *tunnel_local;  // IFLA_GRE_LOCAL
   int         tunnel_ttl;    // -1 unset
   int         tunnel_tos;    // -1 unset
 };
@@ -251,8 +251,9 @@ struct rtnl_rule_rec {
   int          dst_len;
   char         iif[IF_NAMESIZE];
   char         oif[IF_NAMESIZE];
-  int          l3mdev; // FRA_L3MDEV != 0
-  int          proto;  // FRA_PROTOCOL, -1 if absent
+  int          l3mdev;      // FRA_L3MDEV != 0
+  int          proto;       // FRA_PROTOCOL, -1 if absent
+  int          goto_target; // FRA_GOTO, -1 if absent
   unsigned int fwmark;
   unsigned int fwmask;
   int          has_fwmark;
@@ -283,7 +284,8 @@ struct rtnl_rule_req {
 int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req);
 
 // --- multicast memberships (link list = /proc/net/dev_mcast, inet/inet6
-// = RTM_GETMULTICAST; add/del = SIOCADDMULTI/SIOCDELMULTI ioctls) ---
+// = RTM_GETMULTICAST with /proc/net/igmp[6] fallback when IFA_MC_USERS is
+// absent; add/del = SIOCADDMULTI/SIOCDELMULTI ioctls) ---
 
 struct rtnl_maddr_rec {
   unsigned int  ifindex;

@@ -1,8 +1,10 @@
 #!/bin/sh
 # ip and route tools against a real kernel, in an isolated net namespace.
-# Devices are created by the daemon path (bridge) and iproute2 (veth, dummy);
-# the tools under test never create devices themselves. Skips gracefully when
-# namespaces are unavailable.
+# Seed devices come from the daemon path (bridge) and iproute2 (veth, dummy);
+# device creation, maddress, rule and multipath/via paths are exercised by the
+# tools under test and compared against iproute2 in the same namespace.
+# Kinds whose modules cannot load are skipped with an explicit reason.
+# Skips gracefully when namespaces are unavailable.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "${HERE}/../.." && pwd)
@@ -38,7 +40,7 @@ EOF
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# want_rc ipx <rc> args...   capture combined output in $out
+# ipx/rtx <want-rc> args...; combined output captured in $out
 ipx() {
   want=$1; shift
   rc=0
@@ -117,7 +119,11 @@ scenario() {
   ipx 0 link set dev d0 down
   ipx 1 link show dev nosuchif
   ipx 2 link foo
-  ipx 1 link add d1 type dummy
+  ipx 0 link add d1 type dummy
+  ipx 1 link add d1 type dummy      # duplicate: EEXIST, strict ack
+  expect_out "File exists" "link add duplicate names EEXIST"
+  ipx 0 link del d1
+  ipx 1 link del d1                 # already gone
   ipx 2 link set dev d0 bogusflag
   ipx 0 link set dev d0 up
 
@@ -188,12 +194,16 @@ scenario() {
   expect_out "No such process" "route del missing names ESRCH"
   ipx 2 route add
   ipx 2 route add 10.3.0.0/16 via
-  ipx 0 -6 route add default via fe80::1 dev d0
+  ipx 0 route add default via fe80::1 dev d0      # oracle: family resolves from the v6 gateway literal
   out=""
   ipx 0 -6 route show
   expect_out "default via fe80::1 dev d0" "v6 default route shown"
-  ipx 2 route add default via fe80::1 dev d0
-  echo "PASS: v4 add rejects v6 gateway"
+  ipx 1 route add default via fe80::1 dev d0      # same route again
+  expect_out "File exists" "duplicate v6 default names EEXIST"
+  ipx 1 route add default via inet6 fe80::1 dev d0
+  ipx 1 route add 10.61.0.0/16 via fe80::1 dev d0 # oracle rc 1, "inet address is expected"
+  expect_out "Address family" "v4 dest rejects v6 gateway"
+  ipx 1 route add 10.62.0.0/16 via inet6 10.60.0.254 dev d0 # token vs literal family conflict
   ipx 0 -6 route del default
   ipx 0 route add local 10.9.9.0/24 dev lo table local
   out=""
@@ -217,8 +227,201 @@ scenario() {
   expect_out "2001:db8:1::9 dev d0 lladdr 02:00:00:00:00:19 PERMANENT" "v6 neigh"
   ipx 0 -6 neigh del 2001:db8:1::9 dev d0
 
-  # --- unsupported objects (Wave E / out of scope) ---
-  for o in rule maddress maddr tc xfrm netns userns tuntap monitor; do
+  # --- ip link add/del kinds, oracle-shaped ---
+  # create the device once with system ip and once with linkd ip, deleting in
+  # between; identical normalized kernel snapshots mean identical netlink
+  # input. A second diff compares linkd's rendering with iproute2's for the
+  # same live device.
+  norm_link() {
+    sed -E "s/^[0-9]+: [^:]+: /N: D: /; s/([0-9a-f]{2}:){5}[0-9a-f]{2}/[MAC]/g"
+  }
+  kind_check() { # kind_check DESC OPTS NAME ARGS...; OPTS go to the oracle
+    # show call, EXPECT (optional) is asserted against linkd's own output
+    desc=$1; opts=$2; name=$3; shift 3
+    if ! err=$(ip link add "${name}" "$@" 2>&1); then
+      echo "SKIP: kind unavailable: ip link add ${name} $*: ${err}"
+      return 0
+    fi
+    # shellcheck disable=SC2086
+    ip ${opts} -o link show "${name}" | norm_link > "${T}/cmp_a"
+    ip link del "${name}"
+    if ! "${T}/ip" link add "${name}" "$@" >"${T}/cmp_err" 2>&1; then
+      cat "${T}/cmp_err" >&2
+      fail "${desc}: linkd ip link add failed"
+    fi
+    # shellcheck disable=SC2086
+    ip ${opts} -o link show "${name}" | norm_link > "${T}/cmp_b"
+    if diff "${T}/cmp_a" "${T}/cmp_b" > "${T}/cmp_diff"; then
+      echo "PASS: ${desc} kernel state matches oracle input"
+    else
+      cat "${T}/cmp_diff" >&2
+      fail "${desc}: netlink input differs from iproute2"
+    fi
+    "${T}/ip" -o link show "${name}" | norm_link > "${T}/cmp_c"
+    ip -o link show "${name}" | norm_link > "${T}/cmp_r"
+    if diff "${T}/cmp_c" "${T}/cmp_r" > "${T}/cmp_diff"; then
+      echo "PASS: ${desc} rendering matches iproute2"
+    else
+      cat "${T}/cmp_diff" >&2
+      fail "${desc}: rendering differs from iproute2"
+    fi
+    if [ -n "${EXPECT:-}" ]; then
+      out=""
+      ipx 0 -o link show "${name}"
+      expect_out "${EXPECT}" "${desc} parent reference"
+    fi
+    ipx 0 link del "${name}"
+    ipx 1 link show dev "${name}"
+  }
+
+  kind_check dummy "" k_dmy type dummy
+  kind_check veth "" k_ve type veth peer name k_vp
+  ipx 1 link show dev k_vp           # deleting one end of the pair removes the peer
+  kind_check bridge -d k_br type bridge vlan_filtering 1
+
+  EXPECT="k_vlan@d0" kind_check vlan -d k_vlan link d0 type vlan id 10
+  EXPECT=
+  kind_check macvlan -d k_mvv link d0 type macvlan mode bridge
+  kind_check vrf -d k_vrf type vrf table 1040
+  kind_check bond -d k_bnd type bond mode 802.3ad miimon 100 updelay 50 \
+    downdelay 50 xmit_hash_policy layer3+4 lacp_rate fast min_links 1
+  kind_check vxlan -d k_vx type vxlan id 42 remote 10.0.0.2 local 10.0.0.1 \
+    dev d0 dstport 4789 ttl 64 nolearning
+  EXPECT="k_gr@d0" kind_check gre -d k_gr type gre remote 10.0.0.2 local 10.0.0.1 dev d0
+  EXPECT=
+  EXPECT="@NONE" kind_check gretap "" k_gt type gretap remote 10.0.0.2 local 10.0.0.1
+  EXPECT=
+
+  # --- master/nomaster round trip (the kernel refuses to enslave in-use devices) ---
+  ipx 0 link add c_s type dummy
+  ipx 0 link add c_m type bridge
+  ipx 0 link set dev c_s master c_m
+  if ip -o link show c_s | grep -q 'master c_m'; then
+    echo "PASS: master enslavement visible to iproute2"
+  else
+    fail "master: $(ip -o link show c_s)"
+  fi
+  out=""
+  ipx 0 -o link show c_s
+  expect_out "master c_m" "master shown by linkd ip"
+  ipx 0 link set dev c_s nomaster
+  if ip -o link show c_s | grep -q master; then
+    fail "nomaster left master: $(ip -o link show c_s)"
+  fi
+  echo "PASS: nomaster released the port"
+  ipx 1 link set dev c_s master nosuchdev
+  ipx 0 link del c_s
+  ipx 0 link del c_m
+
+  # --- ip maddress ---
+  ipx 0 maddress add 01:00:5e:00:00:77 dev d0
+  ipx 0 maddress add 01:00:5e:00:00:77 dev d0      # re-join is not an error
+  out=""
+  ipx 0 maddress show dev d0
+  if [ "${out}" != "$(ip maddress show dev d0)" ]; then
+    fail "maddress show differs from oracle: ${out}"
+  fi
+  echo "PASS: maddress show matches iproute2"
+  expect_out "01:00:5e:00:00:77" "joined group listed"
+  out=""
+  ipx 0 maddress show
+  if [ "${out}" != "$(ip maddress show)" ]; then
+    fail "maddress show (all) differs from oracle"
+  fi
+  echo "PASS: maddress show (all devices) matches iproute2"
+  out=""
+  ipx 0 -4 maddress show dev d0
+  if printf '%s\n' "${out}" | grep -q "inet6"; then
+    fail "-4 maddress show must list inet only"
+  fi
+  echo "PASS: -4 maddress show filters to inet"
+  ipx 0 maddress del 01:00:5e:00:00:77 dev d0
+  out=""
+  ipx 0 maddress show dev d0
+  if printf '%s\n' "${out}" | grep -q "01:00:5e:00:00:77"; then
+    fail "maddress del left the join behind"
+  fi
+  echo "PASS: maddress del removed the join"
+  ipx 1 maddress del 01:00:5e:00:01:02 dev d0      # never joined
+  expect_out "No such file or directory" "maddress del missing names ENOENT"
+  ipx 2 maddress add 01:00:5e:00:00:77
+  ipx 1 maddress add 01:00:5e:00:00 dev d0         # short lladdr
+
+  # --- ip rule ---
+  ipx 0 rule add from 10.40.0.0/16 table 100 priority 1040
+  ipx 0 rule add to 10.41.0.0/24 iif d0 table 101 priority 1041
+  ipx 0 rule add blackhole priority 1042
+  ipx 0 -6 rule add from 2001:db8:40::/64 table 100 priority 1043
+  out=""
+  ipx 0 rule show
+  if [ "${out}" != "$(ip rule show)" ]; then
+    fail "rule show differs from oracle: ${out}"
+  fi
+  echo "PASS: rule show matches iproute2"
+  out=""
+  ipx 0 -6 rule show
+  if [ "${out}" != "$(ip -6 rule show)" ]; then
+    fail "-6 rule show differs from oracle"
+  fi
+  echo "PASS: -6 rule show matches iproute2"
+  if printf '%s\n' "${out}" | grep -qF "$(printf '1043:\tfrom 2001:db8:40::/64 lookup 100')"; then
+    echo "PASS: v6 rule line shape"
+  else
+    fail "v6 rule line: ${out}"
+  fi
+  out=""
+  ipx 0 rule show priority 1040
+  if [ "${out}" != "$(printf '1040:\tfrom 10.40.0.0/16 lookup 100')" ]; then
+    fail "rule show priority filter: ${out}"
+  fi
+  echo "PASS: rule show priority filter"
+  ipx 0 rule del priority 1040
+  ipx 0 rule del priority 1041
+  ipx 0 rule del priority 1042
+  ipx 0 -6 rule del priority 1043
+  ipx 1 rule del priority 1040                     # already gone
+  out=""
+  ipx 0 rule show
+  if [ "${out}" != "$(ip rule show)" ]; then
+    fail "rule show after del differs from oracle"
+  fi
+  echo "PASS: rule del restored the oracle view"
+
+  # --- multipath and cross-family via ---
+  ipx 0 route add 10.44.0.0/16 nexthop via 10.0.0.2 dev d0 weight 2 nexthop via 10.0.0.3 dev d0 onlink
+  ipx 0 link add c_x1 type dummy
+  ipx 0 link set c_x1 up
+  ipx 0 -6 addr add 2001:db8:45::1/64 dev c_x1
+  ipx 0 route add 10.45.0.0/16 via inet6 2001:db8:45::2 dev c_x1
+  ipx 0 route add 10.46.0.0/16 nexthop via 10.0.0.2 dev d0 nexthop via inet6 2001:db8:45::3 dev c_x1
+  out=""
+  ipx 0 -o route show
+  if [ "${out}" != "$(ip -o -4 route show)" ]; then
+    fail "multipath/via rendering differs from oracle: ${out}"
+  fi
+  echo "PASS: -o route matches iproute2 with multipath and RTA_VIA"
+  out=""
+  ipx 0 route show
+  if [ "${out}" != "$(ip -4 route show)" ]; then
+    fail "indented multipath rendering differs from oracle"
+  fi
+  echo "PASS: indented nexthop block matches iproute2"
+  # oracle: RTA_VIA exists for AF_INET only; implicit mismatch exits 1
+  ipx 2 route add 2001:db8:77::/64 via inet 10.0.0.2 dev d0
+  ipx 1 route add 2001:db8:77::/64 via 10.0.0.2 dev d0
+  ipx 0 route add 2001:db8:76::/64 via inet6 2001:db8:45::2 dev c_x1
+  out=""
+  ipx 0 -6 route show
+  expect_out "2001:db8:76::/64 via 2001:db8:45::2 dev c_x1" "same-family gateway prints bare"
+  ipx 0 -6 route del 2001:db8:76::/64
+  ipx 0 route del 10.44.0.0/16
+  ipx 0 route del 10.45.0.0/16
+  ipx 0 route del 10.46.0.0/16
+  ipx 0 link del c_x1
+  ipx 2 route add 10.47.0.0/16 nexthop foo
+
+  # --- unsupported objects (out of scope) ---
+  for o in tc xfrm netns userns tuntap monitor; do
     out=""
     ipx 1 "${o}" show
     expect_out "unsupported object" "unsupported object message for ${o}"
@@ -228,6 +431,8 @@ scenario() {
   expect_out "unsupported object" "unknown object named"
 
   # --- route(8) ---
+  # table rows and column widths per net-tools route(8) (lib/route.c);
+  # verified byte-identical against /usr/bin/route on the host
   rtx 0 add -net 10.50.0.0 netmask 255.255.0.0 gw 10.0.0.254
   out=""
   rtx 0

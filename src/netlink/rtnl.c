@@ -606,10 +606,10 @@ static const char *const bond_arp_all_targets_tbl[] = {"any", "all", NULL};
 static const char *const bond_pr_reselect_tbl[]     = {"always", "better", "failure", NULL};
 static const char *const bond_fail_over_mac_tbl[]   = {"none", "active", "follow", NULL};
 static const char *const bond_xmit_hash_tbl[] =
-  {"layer2", "layer2+3", "layer3+4", "encap2+3", "encap3+4", "vlan+srcmac", NULL};
+  {"layer2", "layer3+4", "layer2+3", "encap2+3", "encap3+4", "vlan+srcmac", NULL};
 static const char *const bond_lacp_rate_tbl[]   = {"slow", "fast", NULL};
 static const char *const bond_lacp_active_tbl[] = {"off", "on", NULL};
-static const char *const bond_ad_select_tbl[]   = {"stable", "bandwidth", "count", NULL};
+static const char *const bond_ad_select_tbl[]   = {"stable", "bandwidth", "count", "actor_port_prio", NULL};
 
 struct bond_opt_def {
   const char        *name;
@@ -781,10 +781,11 @@ static int linkinfo_fill_vxlan(struct nlmsghdr *nh, int maxlen, const struct rtn
 static int linkinfo_fill_tunnel(struct nlmsghdr *nh, int maxlen, const struct rtnl_link_new *cfg) {
   int nest = addattr_nested_start(nh, maxlen, IFLA_INFO_DATA);
   if (nest < 0) return -1;
+  // gre/gretap data is parsed against IFLA_GRE_*, not IFLA_IPTUN_*
   if (cfg->link) {
     unsigned idx = if_nametoindex(cfg->link);
     if (!idx) return -1;
-    addattr_l(nh, maxlen, IFLA_IPTUN_LINK, &idx, sizeof(idx));
+    addattr_l(nh, maxlen, IFLA_GRE_LINK, &idx, sizeof(idx));
   }
   if (cfg->tunnel_local) {
     struct in_addr a4;
@@ -792,7 +793,7 @@ static int linkinfo_fill_tunnel(struct nlmsghdr *nh, int maxlen, const struct rt
       errno = EINVAL;
       return -1;
     }
-    addattr_l(nh, maxlen, IFLA_IPTUN_LOCAL, &a4, sizeof(a4));
+    addattr_l(nh, maxlen, IFLA_GRE_LOCAL, &a4, sizeof(a4));
   }
   if (cfg->tunnel_remote) {
     struct in_addr a4;
@@ -800,15 +801,15 @@ static int linkinfo_fill_tunnel(struct nlmsghdr *nh, int maxlen, const struct rt
       errno = EINVAL;
       return -1;
     }
-    addattr_l(nh, maxlen, IFLA_IPTUN_REMOTE, &a4, sizeof(a4));
+    addattr_l(nh, maxlen, IFLA_GRE_REMOTE, &a4, sizeof(a4));
   }
   if (cfg->tunnel_ttl >= 0) {
     uint8_t t = (uint8_t)cfg->tunnel_ttl;
-    addattr_l(nh, maxlen, IFLA_IPTUN_TTL, &t, sizeof(t));
+    addattr_l(nh, maxlen, IFLA_GRE_TTL, &t, sizeof(t));
   }
   if (cfg->tunnel_tos >= 0) {
     uint8_t t = (uint8_t)cfg->tunnel_tos;
-    addattr_l(nh, maxlen, IFLA_IPTUN_TOS, &t, sizeof(t));
+    addattr_l(nh, maxlen, IFLA_GRE_TOS, &t, sizeof(t));
   }
   addattr_nested_end(nh, nest);
   return 0;
@@ -1625,11 +1626,12 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
     if (route_multipath_attr(nh, sizeof(buf), req) != 0) return -1;
   } else {
     if (req->via && via_via) {
-      unsigned short vf = (unsigned short)vfam;
-      char           vb[18];
+      unsigned short vf   = (unsigned short)vfam;
+      int            vlen = vfam == AF_INET ? 4 : 16;
+      char           vb[2 + 16];
       memcpy(vb, &vf, sizeof(vf));
-      memcpy(vb + 2, gw, alen);
-      addattr_l(nh, sizeof(buf), RTA_VIA, vb, alen + 2);
+      memcpy(vb + 2, gw, (size_t)vlen);
+      addattr_l(nh, sizeof(buf), RTA_VIA, vb, vlen + 2);
     } else if (req->via) {
       addattr_l(nh, sizeof(buf), RTA_GATEWAY, gw, alen);
     }
@@ -1952,7 +1954,8 @@ static void rule_rec_from_msg(struct nlmsghdr *h, struct rtnl_rule_rec *rec) {
   int                  alen;
 
   memset(rec, 0, sizeof(*rec));
-  rec->proto = -1;
+  rec->proto       = -1;
+  rec->goto_target = -1;
   if (len < 0) return;
   parse_rtattr(tb, FRA_MAX, RTM_RTA(frh), len);
 
@@ -1971,6 +1974,11 @@ static void rule_rec_from_msg(struct nlmsghdr *h, struct rtnl_rule_rec *rec) {
   if (tb[FRA_OIFNAME]) snprintf(rec->oif, sizeof(rec->oif), "%s", (char *)RTA_DATA(tb[FRA_OIFNAME]));
   if (tb[FRA_L3MDEV]) rec->l3mdev = (int)*(unsigned char *)RTA_DATA(tb[FRA_L3MDEV]) != 0;
   if (tb[FRA_PROTOCOL]) rec->proto = (int)*(unsigned char *)RTA_DATA(tb[FRA_PROTOCOL]);
+  if (tb[FRA_GOTO] && RTA_PAYLOAD(tb[FRA_GOTO]) >= 4) {
+    uint32_t g;
+    memcpy(&g, RTA_DATA(tb[FRA_GOTO]), 4);
+    rec->goto_target = (int)g;
+  }
   if (tb[FRA_FWMARK] && RTA_PAYLOAD(tb[FRA_FWMARK]) >= 4) {
     memcpy(&rec->fwmark, RTA_DATA(tb[FRA_FWMARK]), 4);
     rec->has_fwmark = 1;
@@ -2030,8 +2038,12 @@ static int rule_add_prefix(
   unsigned char   *bytebuf,
   unsigned char   *len_out
 ) {
-  int f, pl, bytelen;
+  int f, pl, alen;
 
+  if (!strcmp(pfx, "all")) {
+    *len_out = 0;
+    return 0;
+  }
   if (parse_addr(pfx, NULL, &f, bytebuf, &pl) != 0 || f != family) {
     errno = EINVAL;
     return -1;
@@ -2040,8 +2052,11 @@ static int rule_add_prefix(
     errno = EINVAL;
     return -1;
   }
-  bytelen = (pl + 7) / 8;
-  if (bytelen > 0 && addattr_l(nh, maxlen, type, bytebuf, bytelen) != 0) return -1;
+  if (pl > 0) {
+    // kernel wants the full address bytes, mask lives in frh
+    alen = family == AF_INET ? 4 : 16;
+    if (addattr_l(nh, maxlen, type, bytebuf, alen) != 0) return -1;
+  }
   *len_out = (unsigned char)pl;
   return 0;
 }
@@ -2063,7 +2078,8 @@ int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req) {
   nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK | flags;
   frh             = NLMSG_DATA(nh);
   frh->family     = (unsigned char)req->family;
-  frh->action     = (unsigned char)(req->action ? req->action : FR_ACT_TO_TBL);
+  // add defaults to table lookup; del keeps UNSPEC so action only matches when asked
+  frh->action = (unsigned char)(cmd == RTM_NEWRULE && !req->action ? FR_ACT_TO_TBL : req->action);
   if (req->invert) frh->flags |= FIB_RULE_INVERT;
 
   if (req->from && strcmp(req->from, "all")) {
@@ -2100,6 +2116,7 @@ int rtnl_rule_modify(int cmd, int flags, const struct rtnl_rule_req *req) {
 struct maddr_list {
   struct rtnl_maddr_rec *arr;
   int                    n, cap;
+  int                    mc_users_missing;
 };
 
 static struct rtnl_maddr_rec *maddr_push(struct maddr_list *l) {
@@ -2124,7 +2141,7 @@ static int maddr_read_dev_mcast(struct maddr_list *l) {
     char                   hex[64];
     int                    idx, users, st, len = 0, hlen;
 
-    if (sscanf(line, "%d %*15s %d %d %63s", &idx, &users, &st, hex) != 5) continue;
+    if (sscanf(line, "%d %*15s %d %d %63s", &idx, &users, &st, hex) != 4) continue;
     hlen = (int)strlen(hex);
     if (hlen % 2 || hlen / 2 > RTNL_MADDR_MAXLEN) continue;
     rec = maddr_push(l);
@@ -2138,6 +2155,80 @@ static int maddr_read_dev_mcast(struct maddr_list *l) {
       char     b3[3] = {p[0], p[1], '\0'};
       if (sscanf(b3, "%02x", &v) != 1) break;
       rec->addr[len++] = (unsigned char)v;
+    }
+    rec->bytelen = len;
+  }
+  fclose(fp);
+  return 0;
+fail:
+  fclose(fp);
+  return -1;
+}
+
+// /proc/net/igmp: "idx name :" device lines, "\t<be32 hex> <users> ..." groups
+static int maddr_read_igmp(struct maddr_list *l) {
+  FILE *fp = fopen("/proc/net/igmp", "r");
+  char  line[256];
+  int   idx = 0;
+
+  if (!fp) return 0;
+  if (!fgets(line, sizeof(line), fp)) {
+    fclose(fp);
+    return 0;
+  } // column header
+  while (fgets(line, sizeof(line), fp)) {
+    struct rtnl_maddr_rec *rec;
+    uint32_t               word  = 0;
+    int                    users = 0;
+
+    if (line[0] != '\t') {
+      char name[64];
+      if (sscanf(line, "%d %63s", &idx, name) != 2) idx = 0;
+      continue;
+    }
+    if (sscanf(line, "%8x%d", &word, &users) != 2 || !idx) continue;
+    rec = maddr_push(l);
+    if (!rec) goto fail;
+    rec->family  = AF_INET;
+    rec->ifindex = (unsigned int)idx;
+    rec->bytelen = 4;
+    memcpy(rec->addr, &word, 4);
+    rec->users = (unsigned int)users;
+  }
+  fclose(fp);
+  return 0;
+fail:
+  fclose(fp);
+  return -1;
+}
+
+// /proc/net/igmp6: "idx name <16-byte hex> users flags dev_if"
+static int maddr_read_igmp6(struct maddr_list *l) {
+  FILE *fp = fopen("/proc/net/igmp6", "r");
+  char  line[256];
+
+  if (!fp) return 0;
+  while (fgets(line, sizeof(line), fp)) {
+    struct rtnl_maddr_rec *rec;
+    char                   name[64], hex[64];
+    int                    idx, users, len = 0;
+
+    if (sscanf(line, "%d %63s %63s %d", &idx, name, hex, &users) != 4) continue;
+    if (strlen(hex) != 32) continue;
+    rec = maddr_push(l);
+    if (!rec) goto fail;
+    rec->family  = AF_INET6;
+    rec->ifindex = (unsigned int)idx;
+    rec->users   = (unsigned int)users;
+    for (int i = 0; i < 16; i++) {
+      unsigned v;
+      char     b3[3] = {hex[i * 2], hex[i * 2 + 1], '\0'};
+      if (sscanf(b3, "%02x", &v) != 1) break;
+      rec->addr[len++] = (unsigned char)v;
+    }
+    if (len != 16) {
+      l->n--; // unparsable line: drop the pushed record
+      continue;
     }
     rec->bytelen = len;
   }
@@ -2166,7 +2257,10 @@ static int maddr_mc_walk_msg(struct nlmsghdr *h, void *ud) {
   rec->ifindex = (unsigned int)ifa->ifa_index;
   rec->bytelen = (int)RTA_PAYLOAD(tb[IFA_MULTICAST]);
   memcpy(rec->addr, RTA_DATA(tb[IFA_MULTICAST]), (size_t)rec->bytelen);
-  if (tb[IFA_MC_USERS] && RTA_PAYLOAD(tb[IFA_MC_USERS]) >= 4) memcpy(&rec->users, RTA_DATA(tb[IFA_MC_USERS]), 4);
+  if (tb[IFA_MC_USERS] && RTA_PAYLOAD(tb[IFA_MC_USERS]) >= 4)
+    memcpy(&rec->users, RTA_DATA(tb[IFA_MC_USERS]), 4);
+  else
+    l->mc_users_missing = 1;
   return 0;
 }
 
@@ -2196,7 +2290,7 @@ static int maddr_dump_family(int family, struct maddr_list *l) {
 }
 
 int rtnl_maddr_dump(int family, int (*on_maddr)(const struct rtnl_maddr_rec *, void *), void *ud) {
-  struct maddr_list l  = {NULL, 0, 0};
+  struct maddr_list l  = {NULL, 0, 0, 0};
   int               rc = 0;
 
   if (family == AF_UNSPEC || family == AF_PACKET) {
@@ -2206,15 +2300,26 @@ int rtnl_maddr_dump(int family, int (*on_maddr)(const struct rtnl_maddr_rec *, v
     }
   }
   if (family == AF_UNSPEC || family == AF_INET) {
-    if (maddr_dump_family(AF_INET, &l) != 0) {
-      rc = -1;
-      goto out;
+    int before         = l.n;
+    l.mc_users_missing = 0;
+    // no IFA_MC_USERS in this kernel: procfs instead, like iproute2
+    if (maddr_dump_family(AF_INET, &l) != 0 || l.mc_users_missing) {
+      l.n = before;
+      if (maddr_read_igmp(&l) != 0) {
+        rc = -1;
+        goto out;
+      }
     }
   }
   if (family == AF_UNSPEC || family == AF_INET6) {
-    if (maddr_dump_family(AF_INET6, &l) != 0) {
-      rc = -1;
-      goto out;
+    int before         = l.n;
+    l.mc_users_missing = 0;
+    if (maddr_dump_family(AF_INET6, &l) != 0 || l.mc_users_missing) {
+      l.n = before;
+      if (maddr_read_igmp6(&l) != 0) {
+        rc = -1;
+        goto out;
+      }
     }
   }
 
