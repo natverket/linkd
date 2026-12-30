@@ -1,9 +1,12 @@
 #!/bin/sh
-# 02-dhcp.sh - real DHCP end-to-end in one VM: linkd supervises busybox
-# udhcpc against an in-VM dnsmasq served through a second NIC; the NIC pair is
-# relayed L1 over a qemu stream-netdev unix socket (qemu >= 11 has no udp
-# socket pairs). Asserts lease application, route application, SIGCHLD reaping
-# of a killed client, and client stop on link-down.
+# 02-dhcp.sh - real DHCP end-to-end across two VMs: a server VM runs dnsmasq
+# on its NIC; the client VM runs the linkd daemon supervising busybox udhcpc.
+# The two NICs are bridged L1 by a qemu stream-netdev unix socket, server side
+# bound by the first-started VM. (An in-process NIC pair was tested and is
+# unreliable on qemu 11.2: the accepted socket pair forms but frames stop
+# crossing; separate qemu processes have no such race.) Asserts lease and
+# route application through the client script, SIGCHLD reaping of a killed
+# client, stop on link-down, respawn on link-up.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "${HERE}/../lib.sh"
@@ -20,10 +23,40 @@ fi
 "$INTEG_BUSYBOX" --list | grep -qx udhcpc || { integ_skip_report "busybox lacks udhcpc"; exit 2; }
 
 W=$INTEG_WORK
-vm_new "$W"
+SOCK="$W/dhcp.sock"
+SRV="$W/srv"
+CLI="$W/cli"
+
+# --- server VM: dnsmasq on eth0 ---
+vm_new "$SRV"
+vm_install /bin/linkd "$INTEG_BIN"
+for t in ip route ifup ifdown ifquery; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
+vm_install /usr/bin/dnsmasq "$INTEG_DNSMASQ"
+vm_modules "$INTEG_NIC_MOD"
+
+vm_guest "$SRV" <<'EOF'
+waitfor '[ -d /sys/class/net/eth0 ]' 150 || ng "server nic never probed"
+ip link set dev eth0 up
+ip addr add 10.99.0.1/24 dev eth0
+ip -o addr show dev eth0 | grep -qF '10.99.0.1/24' \
+  && ok "server address applied" || ng "server address failed"
+dnsmasq --port=0 --no-resolv --user=root --log-dhcp --log-facility=/tmp/dnsmasq.log \
+  --pid-file=/tmp/dns.pid --dhcp-leasefile=/tmp/dnsmasq.leases \
+  --interface=eth0 --dhcp-range=10.99.0.10,10.99.0.50,255.255.255.0,1h \
+  > /tmp/dnsmasq.log 2>&1 &
+if waitfor 'grep -q "DHCP, IP range" /tmp/dnsmasq.log' 50; then
+  ok "dnsmasq bound dhcp range"
+else
+  note "dnsmasq-log: $(cat /tmp/dnsmasq.log)"
+fi
+echo "VM: phase=ready" >&3
+while true; do sleep 5; done
+EOF
+
+# --- client VM: linkd + udhcpc on eth0 ---
+vm_new "$CLI"
 vm_install /bin/linkd "$INTEG_BIN"
 for t in ip route ifup ifdown ifquery ifreload linkctl; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
-vm_install /usr/bin/dnsmasq "$INTEG_DNSMASQ"
 vm_modules "$INTEG_NIC_MOD" af_packet
 
 cat > "$INTEG_ROOT/etc/network/interfaces" <<'EOF'
@@ -32,11 +65,7 @@ iface lo
     address 127.0.0.1/8
 
 auto eth0
-iface eth0 inet static
-    address 10.99.0.1/24
-
-auto eth1
-iface eth1 inet dhcp
+iface eth0 inet dhcp
 EOF
 
 cat > "$INTEG_ROOT/etc/linkd.cnf" <<'EOF'
@@ -62,34 +91,26 @@ esac
 EOF
 chmod +x "$INTEG_ROOT/usr/share/udhcpc/default.script"
 
-vm_guest "$W" <<'EOF'
-waitfor '[ -d /sys/class/net/eth1 ]' 100 || ng "nic pair never probed"
+vm_guest "$CLI" <<'EOF'
+waitfor '[ -d /sys/class/net/eth0 ]' 150 || ng "client nic never probed"
 grep -qi packet /proc/net/protocols \
   && ok "AF_PACKET present for raw sockets" || ng "AF_PACKET unavailable"
 linkd --ready-file /var/run/linkd.ready > /var/log-linkd.txt 2>&1 &
-waitfor '[ -f /var/run/linkd.ready ]' 150
-ip -o addr show dev eth0 | grep -qF '10.99.0.1/24' \
-  && ok "server iface eth0 configured by daemon" || ng "server iface missing address"
-dnsmasq --port=0 --no-resolv --user=root --log-dhcp --pid-file=/tmp/dns.pid \
-  --dhcp-leasefile=/tmp/dnsmasq.leases \
-  --interface=eth0 --dhcp-range=10.99.0.10,10.99.0.50,255.255.255.0,1h \
-  > /tmp/dnsmasq.log 2>&1 &
-grep -q 'dhcp: eth1: started' /var/log-linkd.txt \
+waitfor '[ -f /var/run/linkd.ready ]' 150 || ng "no ready file"
+grep -q 'dhcp: eth0: started' /var/log-linkd.txt \
   && ok "daemon spawned the configured client" || ng "no client spawn in log"
-if waitfor 'LEASE=$(ip -o addr show dev eth1 2>/dev/null | grep -o "10\\.99\\.0\\.[0-9]*/24" | head -1); [ -n "$LEASE" ]' 250; then
+if waitfor 'LEASE=$(ip -o addr show dev eth0 2>/dev/null | grep -o "10\\.99\\.0\\.[0-9]*/24" | head -1); [ -n "$LEASE" ]' 250; then
   ok "lease $LEASE applied by real DHCP exchange"
   ip -o route show | grep -q 'default via 10.99.0.1' \
     && ok "default route from DHCP option" || ng "default route missing"
 else
   ng "no lease"
-  note "dnsmasq: $(tail -3 /tmp/dnsmasq.log)"
   note "client-verbose: $(grep 'udhcpc:' /var/log-linkd.txt | tail -8)"
   note "reap: $(grep -m1 'exited (status' /var/log-linkd.txt)"
-  udhcpc -v -f -i eth1 -s /usr/share/udhcpc/default.script > /tmp/ud-man.txt 2>&1 &
-  UDM=$!
-  sleep 5
-  note "manual: $(head -6 /tmp/ud-man.txt | tr '\n' '|')"
-  kill "$UDM" 2>/dev/null
+  awk '/eth/ {print "NOTE: rx-tx " $1 $2 $3}' /proc/net/dev >&3
+  note "carrier: eth0=$(cat /sys/class/net/eth0/carrier 2>/dev/null)"
+  note "operstate: eth0=$(cat /sys/class/net/eth0/operstate 2>/dev/null)"
+  note "arp: $(ip neigh show 2>/dev/null | head -2)"
 fi
 pidof udhcpc > /tmp/ud.pid && ok "client stays foreground-supervised" || ng "client not running"
 kill "$(cat /tmp/ud.pid)"
@@ -98,22 +119,33 @@ if waitfor 'grep -q "lease will not be renewed" /var/log-linkd.txt' 50; then
 else
   ng "no reap report"
 fi
-ifdown eth1
-if waitfor '[ "$(grep -c "dhcp: eth1: started" /var/log-linkd.txt)" = 1 ]' 50; then ok "ifdown left no supervised client"; else ng "unexpected restart after ifdown"; fi
-ifup eth1
-if waitfor '[ "$(grep -c "dhcp: eth1: started" /var/log-linkd.txt)" = 2 ]' 100; then
+ifdown eth0
+if waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = 1 ]' 50; then ok "ifdown left no supervised client"; else ng "unexpected restart after ifdown"; fi
+ifup eth0
+if waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = 2 ]' 100; then
   ok "up event respawns the client"
 else
   ng "no respawn on ifup"
 fi
-ifdown eth1
-grep -q 'eth1: stopping pid' /var/log-linkd.txt \
+ifdown eth0
+grep -q 'eth0: stopping pid' /var/log-linkd.txt \
   && ok "down event stops the supervised client" || ng "no stop log on ifdown"
 if waitfor '! pidof udhcpc' 50; then ok "client process gone after ifdown"; else ng "client alive after ifdown"; fi
 vmexit
 EOF
 
-SOCK="$W/s1.sock"
-vm_run "$W" \
-  -netdev "stream,id=n0,server=on,addr.type=unix,addr.path=$SOCK" -device "$INTEG_NIC,netdev=n0" \
+# server first: its qemu binds the stream socket before the client connects
+vm_start "$SRV" \
+  -netdev "stream,id=n0,server=on,addr.type=unix,addr.path=$SOCK" -device "$INTEG_NIC,netdev=n0"
+vm_wait "$SRV" "VM: phase=ready" 90 || { vm_kill "$SRV"; exit 1; }
+grep -E '^(PASS|FAIL|NOTE|VM): ' "$SRV/console.log" 2>/dev/null || true
+if grep -q '^FAIL: ' "$SRV/console.log" 2>/dev/null; then
+  vm_kill "$SRV"
+  exit 1
+fi
+vm_start "$CLI" \
   -netdev "stream,id=n1,addr.type=unix,addr.path=$SOCK" -device "$INTEG_NIC,netdev=n1"
+status=0
+vm_collect "$CLI" || status=1
+vm_kill "$SRV"
+exit $status

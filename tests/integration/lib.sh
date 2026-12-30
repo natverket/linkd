@@ -107,6 +107,9 @@ integ_setup() {
 }
 
 integ_cleanup() {
+  for p in "${INTEG_WORK:-nonexistent}/.pids" $(ls "${INTEG_WORK:-nonexistent}"/*/.pid 2>/dev/null); do
+    [ -f "$p" ] && while read -r x; do kill -9 "$x" 2>/dev/null || true; done < "$p"
+  done
   [ -n "${INTEG_PID:-}" ] && kill -9 "$INTEG_PID" 2>/dev/null || true
   if [ "${LINKD_INTEG_KEEP:-0}" = 1 ]; then
     echo "KEEP: ${INTEG_WORK}"
@@ -224,9 +227,9 @@ qmpc_build() {
 }
 
 vm_qmp() {
-  # vm_qmp <json-command>
+  # vm_qmp <json-command> [work]
   qmpc_build
-  printf '%s\n' "$1" | "$INTEG_WORK/qmpc" "$INTEG_WORK/qmp.sock"
+  printf '%s\n' "$1" | "$INTEG_WORK/qmpc" "${2:-$INTEG_WORK}/qmp.sock"
 }
 
 # ---------------------------------------------------------------------------
@@ -247,6 +250,8 @@ vm_start() {
     -qmp "unix:$work/qmp.sock,server=on,wait=off" \
     "$@" > "$work/qemu.err" 2>&1 &
   INTEG_PID=$!
+  echo "$INTEG_PID" > "$work/.pid"
+  echo "$INTEG_PID" >> "$INTEG_WORK/.pids"
   INTEG_LOG=$work/console.log
   INTEG_QEMU_DIR=$work
   # release: qmp.sock needs a moment
@@ -259,10 +264,11 @@ vm_wait() {
   work=$1
   want=$2
   secs=${3:-30}
+  wpid=$(cat "$work/.pid" 2>/dev/null || echo "${INTEG_PID:-0}")
   n=0
   while [ $n -lt $((secs * 5)) ]; do
     grep -qF "$want" "$work/console.log" 2>/dev/null && return 0
-    kill -0 "$INTEG_PID" 2>/dev/null || { echo "qemu died while waiting for '$want'" >&2; return 1; }
+    kill -0 "$wpid" 2>/dev/null || { echo "qemu died while waiting for '$want'" >&2; return 1; }
     sleep 0.2
     n=$((n + 1))
   done
@@ -272,14 +278,16 @@ vm_wait() {
 vm_kill() {
   # vm_kill <work> - graceful QMP quit, then kill -9 backstop
   work=$1
+  wpid=$(cat "$work/.pid" 2>/dev/null || echo "${INTEG_PID:-0}")
   if [ -S "$work/qmp.sock" ]; then
     qmpc_build
-    printf '%s\n' '{"execute":"quit"}' | "$work/qmpc" "$work/qmp.sock" >/dev/null 2>&1 || true
+    printf '%s\n' '{"execute":"quit"}' | "$INTEG_WORK/qmpc" "$work/qmp.sock" >/dev/null 2>&1 || true
   fi
   n=0
-  while kill -0 "${INTEG_PID:-0}" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.2; n=$((n + 1)); done
-  kill -9 "${INTEG_PID:-0}" 2>/dev/null || true
-  wait "${INTEG_PID:-0}" 2>/dev/null || true
+  while kill -0 "$wpid" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.2; n=$((n + 1)); done
+  kill -9 "$wpid" 2>/dev/null || true
+  wait "$wpid" 2>/dev/null || true
+  rm -f "$work/.pid"
   INTEG_PID=""
 }
 
