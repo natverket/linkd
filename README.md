@@ -234,9 +234,41 @@ the binary. The fix (tagging those repositories) is upstream.
 Testing
 -------
 
-    ./tests/run.sh
+    ./tests/run.sh                    # unit suite: fast, never boots anything
+    ./tests/run.sh --all              # unit suite, then the VM scenarios
+    ./tests/integration/run.sh        # VM scenarios only
+    ./tests/integration/run.sh --only 03   # one scenario by name fragment
 
 Unit tests build the daemon and exercise it directly. Integration tests boot a
-real kernel under qemu/kvm to apply bridges and VLANs, run DHCP against a real
-client, and add and remove interfaces at runtime; they assert on what the kernel
-reports. They require a Linux host and live in `tests/integration/`.
+real kernel under qemu/kvm in throwaway VMs (host kernel, RAM root, no disks)
+and cover what unit tests cannot reach: bring-up from a cold boot, DHCP with a
+real client, interface add and remove through the qemu monitor, reload
+semantics, and bridge/VLAN/VXLAN lifecycle. They assert on what the kernel
+reports inside the VM.
+
+The scenarios need a Linux host with qemu (`qemu-system-x86_64` or
+`qemu-system-aarch64`, picked to match the host), a bootable kernel image, a
+static busybox, `cpio`, and `modprobe`; anything missing is reported as a skip
+with its reason. Both architectures run the same scenario set: x86_64 boots
+q35 with e1000 NICs, aarch64 boots virt with virtio-net NICs, and on aarch64
+the binaries under test come from the native `make TARGET=linux-glibc-arm64`
+build.
+
+Host specifics are parameters, never hard-coded paths:
+
+| Variable               | Purpose                                         | Default                      |
+| ---------------------- | ----------------------------------------------- | ---------------------------- |
+| `LINKD_INTEG_QEMU`     | qemu system binary                              | matches host arch            |
+| `LINKD_INTEG_KERNEL`   | kernel image for the VMs                        | `/boot/vmlinuz-$(uname -r)`  |
+| `LINKD_INTEG_BUSYBOX`  | guest userland, a static busybox build          | first static busybox found   |
+| `LINKD_INTEG_MODULES`  | module tree matching the kernel image           | `/lib/modules/$(uname -r)`   |
+| `LINKD_INTEG_DNSMASQ`  | in-VM DHCP server binary for the lease test     | `dnsmasq` from standard dirs |
+| `LINKD_INTEG_WORK_DIR` | parent for the scratch directories              | system temp                  |
+| `LINKD_INTEG_MEM`      | guest memory MiB                                | 384                          |
+| `LINKD_INTEG_SMP`      | guest vCPUs                                     | 1                            |
+| `LINKD_INTEG_TIMEOUT`  | serial-console budget per VM, seconds           | 120 with kvm, 600 without    |
+| `LINKD_INTEG_KEEP`     | 1: leave the scratch dir and console log behind | delete on exit               |
+
+Each scenario prints `PASS:`/`FAIL:` assertion lines replayed from the guest's
+serial console, plus an aggregate line per scenario.
+
