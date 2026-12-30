@@ -208,30 +208,25 @@ void iface_configure(const char *ifname) {
   if (iface->post_up) run_hook(iface->post_up);
 }
 
-// kernel flushes addrs/routes on link-down; deleting a master releases members
-// remove_device: dropped stanza, kind device deleted
-static void iface_down(const struct linkd_iface *iface, int remove_device) {
+// kernel flushes addrs/routes on link-down; deleting a master releases its
+// members. Kind stanza: device deleted (upstream: ifupdown2 addon _down,
+// bridge-utils delbr, vlan if-post-down hook). Non-kind stanza: down only
+static void iface_down(const struct linkd_iface *iface) {
   const char *ifname = iface->name;
 
   if (iface->pre_down && run_hook(iface->pre_down) != 0) return;
   dhcp_stop(ifname);
   rtnl_link_down(ifname);
-  if (iface_is_bond(iface)) {
-    if (iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
-    iface_del_created(ifname);
-  } else if (iface_is_vxlan(iface)) {
-    iface_del_created(ifname);
-  } else if (remove_device && iface_is_kind_device(iface)) {
-    iface_del_created(ifname);
-  }
+  if (iface_is_bond(iface) && iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
+  if (iface_is_kind_device(iface)) iface_del_created(ifname);
   if (iface->post_down) run_hook(iface->post_down);
 }
 
 void iface_teardown(const char *ifname) {
-  struct linkd_iface *iface = ifaces_find(ifname);
-  if (iface) iface_down(iface, 0);
+  const struct linkd_iface *iface = ifaces_find(ifname);
+  if (iface) iface_down(iface);
 }
 
 void iface_teardown_removed(const struct linkd_iface *iface) {
-  if (iface) iface_down(iface, 1);
+  if (iface) iface_down(iface);
 }

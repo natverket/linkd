@@ -171,7 +171,7 @@ reconciliations, so boot, reload and hotplug share them.
 Up event for an interface named in the config:
 
     pre-up hooks -> create the device if the stanza declares one (vlan,
-    bridge, vrf, bond with its slaves, vxlan) -> addresses, broadcast,
+    bridge, vrf, dummy, bond with its slaves, vxlan) -> addresses, broadcast,
     gateway
     -> method: static completes; dhcp hands off to supervision
     -> post-up hooks
@@ -179,8 +179,16 @@ Up event for an interface named in the config:
 Down event:
 
     pre-down hooks -> stop dhcp client -> link down, which flushes the
-    addresses and routes in the kernel -> delete the device for a bond (after
-    releasing its slaves) or a vxlan -> post-down hooks
+    addresses and routes in the kernel -> delete the device of a kind stanza
+    (a bond releases its slaves first; deleting a bridge, vrf, vlan, vxlan or
+    dummy is enough, the kernel releases what hangs off it) -> post-down hooks
+
+The same device policy covers a reload that drops a stanza. Ownership is the
+stanza, not the kernel: the daemon deletes a device because a kind stanza
+declared it, never because of what the device looks like. Physical NICs,
+loopback, stanzas carrying nothing but addressing, and any device no stanza
+declares are brought down and left in place. Deleting a bond releases its
+slaves and deleting a bridge releases its ports.
 
 Reload:
 
@@ -188,16 +196,12 @@ Reload:
     the kind stanzas the new config lacks -> apply the new model -> free the
     detached model
 
-A stanza that creates a device by kind (`vlan-id`, `bridge-*`, `vrf`,
-`bond-*`, `vxlan-*`, `link-type`) makes that device linkd-owned, and a dropped
-stanza takes its device with it: the slaves or ports are released first,
-dependents go before the devices they are built on, and an already-absent
-device is not an error. Devices linkd only addresses (physical interfaces, and
-stanzas with addressing alone) keep everything the kernel holds, and a device
-no stanza declares is never removed. A kind device that already existed when
-its stanza was first read is owned in the same way. A configuration that fails
-to load removes nothing. The initial apply at boot is not a reload: nothing
-counts as dropped there.
+A dropped stanza takes its device with it: the slaves or ports are released
+first, dependents go before the devices they are built on, and an already-absent
+device is not an error. A kind device that already existed when its stanza was
+first read is owned in the same way. A configuration that fails to load removes
+nothing. The initial apply at boot is not a reload: nothing counts as dropped
+there.
 
 `ifup`/`ifdown` reach these paths through the kernel: they set the link's admin
 state, and the event loop does the rest. A hook is `execve`'d with argv from the

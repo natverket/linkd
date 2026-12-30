@@ -79,6 +79,15 @@ rtx() {
   echo "PASS: route $* -> rc ${rc}"
 }
 expect_out() { assert_contains "${out}" "$1" "$2"; }
+# gone DEV: poll for the device removal the daemon drives from the down event
+gone() {
+  i=0
+  while [ "${i}" -lt 50 ] && ip link show "$1" >/dev/null 2>&1; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ip link show "$1" >/dev/null 2>&1; then fail "device $1 still present"; fi
+}
 # reloadx <want-rc>; multicall ifreload -> daemon reload over the control socket
 reloadx() {
   want=$1
@@ -611,52 +620,68 @@ EOF
     echo "SKIP: net-tools route absent, route(8) table not byte-compared"
   fi
 
-  # --- stanza device teardown ---
-  # ifdown bond0: IFF_UP cleared -> daemon event removes device, releases
-  # slaves; second call rc 1
+  # --- ifdown per kind: the stanza's device goes with it ---
+  ifdx 0 dm0
+  gone dm0
+  echo "PASS: ifdown dm0 -> dummy removed"
+  ifdx 0 br0.10
+  gone br0.10
+  echo "PASS: ifdown br0.10 -> vlan removed"
+  if [ "${vxlan_ok}" = 1 ]; then
+    ifdx 0 vxlan0
+    gone vxlan0
+    echo "PASS: ifdown vxlan0 -> vxlan removed"
+  fi
   if [ "${bond_ok}" = 1 ]; then
     ifdx 0 bond0
-    i=0
-    while [ "${i}" -lt 50 ] && ip link show bond0 >/dev/null 2>&1; do
-      sleep 0.1
-      i=$((i + 1))
+    gone bond0
+    for s in b1 b2; do
+      if ip -o link show "${s}" | grep -q 'master bond0'; then
+        fail "ifdown bond0 left ${s} enslaved"
+      fi
     done
-    if ip link show bond0 >/dev/null 2>&1; then
-      fail "ifdown bond0: daemon left the device present"
-    fi
-    if ip -o link show b1 | grep -q 'master bond0'; then
-      fail "ifdown bond0: b1 still enslaved"
-    fi
-    if ip -o link show b2 | grep -q 'master bond0'; then
-      fail "ifdown bond0: b2 still enslaved"
-    fi
-    echo "PASS: ifdown bond0 -> daemon removed the device and released b1/b2"
-    ifdx 1 bond0 # already gone: no such device, teardown stays idempotent
-    if ip link show bond0 >/dev/null 2>&1; then
-      fail "ifdown bond0 twice: device reappeared"
-    fi
+    echo "PASS: ifdown bond0 -> bond removed, b1/b2 released"
+    ifdx 1 bond0 # gone: no such device, teardown stays idempotent
   fi
-  # vxlan0: raw link-down event (system ip), same daemon teardown path
-  if [ "${vxlan_ok}" = 1 ]; then
-    ip link set vxlan0 down
-    i=0
-    while [ "${i}" -lt 50 ] && ip link show vxlan0 >/dev/null 2>&1; do
-      sleep 0.1
-      i=$((i + 1))
-    done
-    if ip link show vxlan0 >/dev/null 2>&1; then
-      fail "link-down event did not remove vxlan0"
-    fi
-    echo "PASS: vxlan0 removed by the daemon link-down event"
+  ifdx 0 br0
+  gone br0
+  ip link show v0 >/dev/null 2>&1 || fail "ifdown br0 removed its port v0"
+  if ip -o link show v0 | grep -q 'master '; then fail "ifdown br0 left v0 enslaved"; fi
+  echo "PASS: ifdown br0 -> bridge removed, port v0 released and kept"
+  # not a kind stanza: down only, never deleted
+  ifdx 0 s0
+  ip link show s0 >/dev/null 2>&1 || fail "ifdown deleted s0 (non-kind stanza)"
+  if ip -o link show s0 | grep -qE '^[0-9]+: s0: <[^>]*[,<]UP'; then
+    fail "ifdown left s0 admin-up: $(ip -o link show s0)"
   fi
+  echo "PASS: ifdown s0 -> non-kind stanza, device kept, down only"
+  ip link set v1 down
+  ip link show v1 >/dev/null 2>&1 || fail "link-down event removed v1 (no stanza)"
+  echo "PASS: stanza-less device survives a link-down event (v1)"
+
   # --- reload: dropped stanzas, ownership rule ---
   # stanzas retained, devices deleted: reload recreates
-  if [ "${bond_ok}" = 1 ] && [ "${vxlan_ok}" = 1 ]; then
-    reloadx 0
+  reloadx 0
+  for dev in br0 br0.10 br9 dm0; do
+    ip link show "${dev}" >/dev/null 2>&1 || fail "reload did not re-create ${dev}"
+  done
+  if ! ip -o link show v0 | grep -q 'master br0'; then
+    fail "reload did not re-port v0: $(ip -o link show v0)"
+  fi
+  if ! ip -o addr show dev s0 | grep -qF '10.42.0.1/24'; then
+    fail "reload did not re-address s0: $(ip -o addr show dev s0)"
+  fi
+  echo "PASS: reload recreated the retained kind stanzas and their members"
+  if [ "${bond_ok}" = 1 ]; then
     ip link show bond0 >/dev/null 2>&1 || fail "reload did not re-create bond0"
+    if ! ip -o link show b1 | grep -q 'master bond0'; then
+      fail "reload did not re-enslave b1: $(ip -o link show b1)"
+    fi
+    echo "PASS: reload recreated bond0 and re-enslaved b1"
+  fi
+  if [ "${vxlan_ok}" = 1 ]; then
     ip link show vxlan0 >/dev/null 2>&1 || fail "reload did not re-create vxlan0"
-    ip -o link show b1 | grep -q 'master bond0' || fail "reload did not re-enslave b1"
-    echo "PASS: reload recreated bond0/vxlan0, re-enslaved b1"
+    echo "PASS: reload recreated vxlan0"
   fi
 
   # devices no stanza ever declared: never linkd-owned
