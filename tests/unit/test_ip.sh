@@ -23,6 +23,7 @@ trap 'rm -rf "${T}"' EXIT
 mkdir -p "${T}/varrun"
 ln -s "${BIN}" "${T}/ip"
 ln -s "${BIN}" "${T}/route"
+ln -s "${BIN}" "${T}/ifdown"
 
 cat > "${T}/interfaces" <<'EOF'
 auto lo
@@ -62,6 +63,17 @@ rtx() {
   echo "PASS: route $* -> rc ${rc}"
 }
 expect_out() { assert_contains "${out}" "$1" "$2"; }
+# ifdx <want-rc> IF; multicall ifdown (clears IFF_UP; daemon tears down on event)
+ifdx() {
+  want=$1; shift
+  rc=0
+  out=$("${T}/ifdown" "$@" 2>&1) || rc=$?
+  if [ "${rc}" != "${want}" ]; then
+    echo "last output: ${out}" >&2
+    fail "ifdown $*: rc want ${want} got ${rc}"
+  fi
+  echo "PASS: ifdown $* -> rc ${rc}"
+}
 
 scenario() {
   dpid=''
@@ -567,22 +579,32 @@ EOF
     echo "SKIP: net-tools route absent, route(8) table not byte-compared"
   fi
 
-  # --- ifdown removes stanza devices ---
+  # --- stanza device teardown ---
+  # bond0: real multicall ifdown clears IFF_UP, the daemon's link-down event
+  # removes the device and releases the slaves; a second ifdown is idempotent.
   if [ "${bond_ok}" = 1 ]; then
-    ip link set bond0 down
+    ifdx 0 bond0
     i=0
     while [ "${i}" -lt 50 ] && ip link show bond0 >/dev/null 2>&1; do
       sleep 0.1
       i=$((i + 1))
     done
     if ip link show bond0 >/dev/null 2>&1; then
-      fail "teardown did not remove bond0"
+      fail "ifdown bond0: daemon left the device present"
     fi
     if ip -o link show b1 | grep -q 'master bond0'; then
-      fail "bond0 teardown left b1 enslaved"
+      fail "ifdown bond0: b1 still enslaved"
     fi
-    echo "PASS: ifdown bond0 removed the device and released the slaves"
+    if ip -o link show b2 | grep -q 'master bond0'; then
+      fail "ifdown bond0: b2 still enslaved"
+    fi
+    echo "PASS: ifdown bond0 -> daemon removed the device and released b1/b2"
+    ifdx 1 bond0 # already gone: no such device, teardown stays idempotent
+    if ip link show bond0 >/dev/null 2>&1; then
+      fail "ifdown bond0 twice: device reappeared"
+    fi
   fi
+  # vxlan0: raw link-down event (system ip), same daemon teardown path
   if [ "${vxlan_ok}" = 1 ]; then
     ip link set vxlan0 down
     i=0
@@ -591,10 +613,12 @@ EOF
       i=$((i + 1))
     done
     if ip link show vxlan0 >/dev/null 2>&1; then
-      fail "teardown did not remove vxlan0"
+      fail "link-down event did not remove vxlan0"
     fi
-    echo "PASS: ifdown vxlan0 removed the device"
+    echo "PASS: vxlan0 removed by the daemon link-down event"
   fi
+  kill -0 "${dpid}" 2>/dev/null || fail "daemon died during stanza teardown"
+  echo "PASS: daemon survived stanza teardown (both removal paths)"
 
   kill "${dpid}" 2>/dev/null || true
   wait "${dpid}" 2>/dev/null || true
