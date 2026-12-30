@@ -31,6 +31,10 @@ CFLAGS+=$(INCLUDES)
 OBJ:=$(SRC:.c=.o)
 OBJ:=$(OBJ:.S=.o)
 
+# third-party muting: only the single flag each source trips, per path;
+# finwo/* deps are never muted
+$(filter lib/cofyc/argparse/% lib/kgabis/parson/%,$(OBJ)): CFLAGS += -Wno-cast-qual
+
 .PHONY: default
 default: $(BIN)
 
