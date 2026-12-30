@@ -14,7 +14,7 @@ W=$INTEG_WORK
 vm_new "$W"
 vm_install /bin/linkd "$INTEG_BIN"
 for t in ip route ifup ifdown ifquery ifreload linkctl; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
-vm_modules e1000 bridge 8021q vxlan
+vm_modules "$INTEG_NIC_MOD" bridge 8021q vxlan
 
 cat > "$INTEG_ROOT/etc/linkd.cnf" <<'EOF'
 config_iface /etc/network/interfaces
@@ -110,4 +110,4 @@ grep -qE 'ERROR' /var/log-linkd.txt && ng "daemon logged errors" || ok "no ERROR
 vmexit
 EOF
 
-vm_run "$W" -device e1000 -device e1000
+vm_run "$W" -device "$INTEG_NIC" -device "$INTEG_NIC"

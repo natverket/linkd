@@ -12,7 +12,7 @@ W=$INTEG_WORK
 vm_new "$W"
 vm_install /bin/linkd "$INTEG_BIN"
 for t in ip route ifup ifdown ifquery ifreload linkctl; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
-vm_modules e1000 dummy
+vm_modules "$INTEG_NIC_MOD" dummy
 
 cat > "$INTEG_ROOT/etc/network/interfaces" <<'EOF'
 auto lo
@@ -38,7 +38,7 @@ EOF
 vm_guest "$W" <<'EOF'
 # driver probe is async; boot bring-up covers interfaces present when the
 # daemon starts, so wait for the NIC first
-waitfor '[ -d /sys/class/net/eth0 ]' 100 || ng "e1000 never probed"
+waitfor '[ -d /sys/class/net/eth0 ]' 100 || ng "nic never probed"
 linkd --ready-file /var/run/linkd.ready > /var/log-linkd.txt 2>&1 &
 if waitfor '[ -f /var/run/linkd.ready ]' 150; then
   ok "ready file published after reconcile+resync"
@@ -84,4 +84,4 @@ fi
 vmexit
 EOF
 
-vm_run "$W" -device e1000
+vm_run "$W" -device "$INTEG_NIC"

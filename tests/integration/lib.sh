@@ -36,16 +36,36 @@ integ_setup() {
   INTEG_WORK=$(mktemp -d "${LINKD_INTEG_WORK_DIR:-${TMPDIR:-/tmp}}/linkd-integ-${INTEG_TAG}-XXXXXX")
   trap 'integ_cleanup' EXIT INT TERM
 
+  # per-arch boot recipe: machine model, console, NIC device+driver, kernel
   case $(uname -m) in
-    x86_64) INTEG_ARCH=x86_64 ;;
-    *) INTEG_SKIP="arch $(uname -m): VM recipes implemented for x86_64/q35"; return 1 ;;
+    x86_64)
+      INTEG_ARCH=x86_64
+      INTEG_QEMU_DEFAULT=qemu-system-x86_64
+      INTEG_MACHINE=q35
+      INTEG_CONSOLE=ttyS0
+      INTEG_NIC=e1000
+      INTEG_NIC_MOD=e1000
+      ;;
+    aarch64)
+      INTEG_ARCH=aarch64
+      INTEG_QEMU_DEFAULT=qemu-system-aarch64
+      INTEG_MACHINE=virt
+      INTEG_CONSOLE=ttyAMA0
+      INTEG_NIC=virtio-net-pci
+      INTEG_NIC_MOD=virtio_net
+      ;;
+    *) INTEG_SKIP="arch $(uname -m): no VM boot recipe"; return 1 ;;
   esac
 
-  INTEG_QEMU=${LINKD_INTEG_QEMU:-$(command -v qemu-system-x86_64 || true)}
-  [ -n "$INTEG_QEMU" ] || { INTEG_SKIP="qemu-system-x86_64 not found (LINKD_INTEG_QEMU)"; return 1; }
+  INTEG_QEMU=${LINKD_INTEG_QEMU:-$(command -v "$INTEG_QEMU_DEFAULT" || true)}
+  [ -n "$INTEG_QEMU" ] || { INTEG_SKIP="$INTEG_QEMU_DEFAULT not found (LINKD_INTEG_QEMU)"; return 1; }
 
-  INTEG_KERNEL=${LINKD_INTEG_KERNEL:-/boot/vmlinuz-$(uname -r)}
-  [ -r "$INTEG_KERNEL" ] || INTEG_KERNEL=$(ls /boot/vmlinuz-* 2>/dev/null | tail -1 || true)
+  INTEG_KERNEL=${LINKD_INTEG_KERNEL:-}
+  if [ -z "$INTEG_KERNEL" ]; then
+    for c in /boot/vmlinuz-$(uname -r) /boot/vmlinux-$(uname -r) /boot/Image; do
+      [ -r "$c" ] && { INTEG_KERNEL=$c; break; }
+    done
+  fi
   [ -n "${INTEG_KERNEL:-}" ] && [ -r "$INTEG_KERNEL" ] || { INTEG_SKIP="boot kernel not found (LINKD_INTEG_KERNEL)"; return 1; }
 
   INTEG_BUSYBOX=${LINKD_INTEG_BUSYBOX:-}
@@ -74,6 +94,13 @@ integ_setup() {
   fi
   INTEG_MEM=${LINKD_INTEG_MEM:-384}
   INTEG_SMP=${LINKD_INTEG_SMP:-1}
+  case "$INTEG_ARCH" in
+    x86_64) LINKD_TARGET=${LINKD_TARGET:-linux-glibc-amd64} ;;
+    aarch64) LINKD_TARGET=${LINKD_TARGET:-linux-glibc-arm64} ;;
+  esac
+  export LINKD_TARGET
+  [ -x "${INTEG_ROOT_DIR}/build/${LINKD_TARGET}/linkd" ] || \
+    make --directory "$INTEG_ROOT_DIR" "TARGET=$LINKD_TARGET" >/dev/null
   INTEG_BUILD=$(ensure_built "$INTEG_ROOT_DIR")
   INTEG_BIN="${INTEG_BUILD}/linkd"
   return 0
@@ -213,9 +240,9 @@ vm_start() {
   rm -f "$work/console.log" "$work/qemu.err" "$work/qmp.sock"
   # shellcheck disable=SC2086
   "$INTEG_QEMU" \
-    -machine q35 -m "$INTEG_MEM" -smp "$INTEG_SMP" $INTEG_ACCEL \
+    -machine "$INTEG_MACHINE" -m "$INTEG_MEM" -smp "$INTEG_SMP" $INTEG_ACCEL \
     -kernel "$INTEG_KERNEL" -initrd "$work/initramfs.cpio" \
-    -append "console=ttyS0" -display none -no-reboot -nic none \
+    -append "console=$INTEG_CONSOLE" -display none -no-reboot -nic none \
     -serial file:"$work/console.log" -monitor none -parallel none \
     -qmp "unix:$work/qmp.sock,server=on,wait=off" \
     "$@" > "$work/qemu.err" 2>&1 &

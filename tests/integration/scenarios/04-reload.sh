@@ -13,7 +13,7 @@ W=$INTEG_WORK
 vm_new "$W"
 vm_install /bin/linkd "$INTEG_BIN"
 for t in ip route ifup ifdown ifquery ifreload linkctl; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
-vm_modules e1000 dummy bridge 8021q vxlan
+vm_modules "$INTEG_NIC_MOD" dummy bridge 8021q vxlan
 
 cat > "$INTEG_ROOT/etc/linkd.cnf" <<'EOF'
 config_iface /etc/network/interfaces
@@ -72,7 +72,7 @@ iface vxlan0 inet static
 EOF
 
 vm_guest "$W" <<'EOF'
-waitfor '[ -d /sys/class/net/eth0 ]' 100 || ng "e1000 never probed"
+waitfor '[ -d /sys/class/net/eth0 ]' 100 || ng "nic never probed"
 linkd --ready-file /var/run/linkd.ready > /var/log-linkd.txt 2>&1 &
 waitfor '[ -f /var/run/linkd.ready ]' 150
 
@@ -127,4 +127,4 @@ cp /tmp/interfaces.v1 /etc/network/interfaces
 vmexit
 EOF
 
-vm_run "$W" -device e1000
+vm_run "$W" -device "$INTEG_NIC"

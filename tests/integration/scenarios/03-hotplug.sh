@@ -14,7 +14,7 @@ W=$INTEG_WORK
 vm_new "$W"
 vm_install /bin/linkd "$INTEG_BIN"
 for t in ip route ifup ifdown ifquery ifreload linkctl; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
-vm_modules e1000
+vm_modules "$INTEG_NIC_MOD"
 
 cat > "$INTEG_ROOT/etc/linkd.cnf" <<'EOF'
 config_iface /etc/network/interfaces
@@ -79,9 +79,9 @@ grep -E 'ERROR' /var/log-linkd.txt | grep -v eth1 | grep -v 'NLMSGERR' | grep -q
 vmexit
 EOF
 
-vm_start "$W" -device pcie-root-port,id=rp0,bus=pcie.0,chassis=1 -device e1000
+vm_start "$W" -device pcie-root-port,id=rp0,bus=pcie.0,chassis=1 -device "$INTEG_NIC"
 vm_wait "$W" "VM: phase=ready" 90 || { vm_kill "$W"; exit 1; }
-vm_qmp '{"execute":"device_add","arguments":{"driver":"e1000","id":"hot0","bus":"rp0"}}' \
+vm_qmp "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"$INTEG_NIC\",\"id\":\"hot0\",\"bus\":\"rp0\"}}" \
   || { echo "FAIL: device_add rejected" >&2; vm_kill "$W"; exit 1; }
 vm_wait "$W" "VM: phase=added" 90 || { vm_kill "$W"; exit 1; }
 vm_qmp '{"execute":"device_del","arguments":{"id":"hot0"}}' \

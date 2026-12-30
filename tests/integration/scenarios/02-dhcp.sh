@@ -24,7 +24,7 @@ vm_new "$W"
 vm_install /bin/linkd "$INTEG_BIN"
 for t in ip route ifup ifdown ifquery ifreload linkctl; do ln -sf linkd "$INTEG_ROOT/bin/$t"; done
 vm_install /usr/bin/dnsmasq "$INTEG_DNSMASQ"
-vm_modules e1000
+vm_modules "$INTEG_NIC_MOD" af_packet
 
 cat > "$INTEG_ROOT/etc/network/interfaces" <<'EOF'
 auto lo
@@ -41,7 +41,7 @@ EOF
 
 cat > "$INTEG_ROOT/etc/linkd.cnf" <<'EOF'
 config_iface /etc/network/interfaces
-dhcp_client udhcpc -f -i {{interface}} -s /usr/share/udhcpc/default.script
+dhcp_client udhcpc -v -f -i {{interface}} -s /usr/share/udhcpc/default.script
 EOF
 
 cat > "$INTEG_ROOT/usr/share/udhcpc/default.script" <<'EOF'
@@ -63,7 +63,9 @@ EOF
 chmod +x "$INTEG_ROOT/usr/share/udhcpc/default.script"
 
 vm_guest "$W" <<'EOF'
-waitfor '[ -d /sys/class/net/eth1 ]' 100 || ng "e1000 pair never probed"
+waitfor '[ -d /sys/class/net/eth1 ]' 100 || ng "nic pair never probed"
+grep -qi packet /proc/net/protocols \
+  && ok "AF_PACKET present for raw sockets" || ng "AF_PACKET unavailable"
 linkd --ready-file /var/run/linkd.ready > /var/log-linkd.txt 2>&1 &
 waitfor '[ -f /var/run/linkd.ready ]' 150
 ip -o addr show dev eth0 | grep -qF '10.99.0.1/24' \
@@ -81,7 +83,13 @@ if waitfor 'LEASE=$(ip -o addr show dev eth1 2>/dev/null | grep -o "10\\.99\\.0\
 else
   ng "no lease"
   note "dnsmasq: $(tail -3 /tmp/dnsmasq.log)"
-  note "client: $(grep 'udhcpc' /var/log-linkd.txt | tail -2)"
+  note "client-verbose: $(grep 'udhcpc:' /var/log-linkd.txt | tail -8)"
+  note "reap: $(grep -m1 'exited (status' /var/log-linkd.txt)"
+  udhcpc -v -f -i eth1 -s /usr/share/udhcpc/default.script > /tmp/ud-man.txt 2>&1 &
+  UDM=$!
+  sleep 5
+  note "manual: $(head -6 /tmp/ud-man.txt | tr '\n' '|')"
+  kill "$UDM" 2>/dev/null
 fi
 pidof udhcpc > /tmp/ud.pid && ok "client stays foreground-supervised" || ng "client not running"
 kill "$(cat /tmp/ud.pid)"
@@ -107,5 +115,5 @@ EOF
 
 SOCK="$W/s1.sock"
 vm_run "$W" \
-  -netdev "stream,id=n0,server=on,addr.type=unix,addr.path=$SOCK" -device e1000,netdev=n0 \
-  -netdev "stream,id=n1,addr.type=unix,addr.path=$SOCK" -device e1000,netdev=n1
+  -netdev "stream,id=n0,server=on,addr.type=unix,addr.path=$SOCK" -device "$INTEG_NIC,netdev=n0" \
+  -netdev "stream,id=n1,addr.type=unix,addr.path=$SOCK" -device "$INTEG_NIC,netdev=n1"
