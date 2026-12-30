@@ -33,7 +33,6 @@ auto br0
 iface br0
     address 10.96.1.1/24
     bridge-ports eth0
-    bridge-stp off
 
 auto eth0.100
 iface eth0.100 inet static
@@ -63,7 +62,6 @@ auto br0
 iface br0
     address 10.96.1.1/24
     bridge-ports eth0
-    bridge-stp off
 
 auto vxlan0
 iface vxlan0 inet static
