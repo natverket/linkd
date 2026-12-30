@@ -43,6 +43,10 @@ auto br9
 iface br9
     bridge-ports w0
 
+auto dm0
+iface dm0
+    link-type dummy
+
 auto s0
 iface s0
     address 10.42.0.1/24
@@ -203,6 +207,9 @@ EOF
       || fail "vxlan0 address missing: $(ip -o addr show dev vxlan0)"
     echo "PASS: daemon vxlan0 stanza applied (id, local, remote, dev, port, ttl, learning)"
   fi
+  o=$(ip -d -o link show dm0 2>&1) || fail "daemon did not create dm0: ${o}"
+  printf '%s\n' "${o}" | grep -qF ' dummy ' || fail "dm0 -d snapshot has no dummy kind: ${o}"
+  echo "PASS: daemon created dm0 from link-type dummy (oracle kind token)"
 
   ipx 0 link set dev d0 up
   ipx 0 link set d0 mtu 1450
@@ -659,7 +666,7 @@ EOF
     ip link add outb type bond || outb=1
   fi
 
-  # dropped: bond0, vxlan0, br0, br0.10, s0; retained: lo, br9
+  # dropped: bond0, vxlan0, br0, br0.10, dm0, s0; retained: lo, br9
   cat > "${T}/interfaces" <<'EOF'
 auto lo
 iface lo
@@ -670,11 +677,11 @@ iface br9
     bridge-ports w0
 EOF
   reloadx 0
-  for gone in bond0 vxlan0 br0 br0.10; do
-    if [ "${gone}" = bond0 ] && [ "${bond_ok}" != 1 ]; then continue; fi
-    if [ "${gone}" = vxlan0 ] && [ "${vxlan_ok}" != 1 ]; then continue; fi
-    if ip link show "${gone}" >/dev/null 2>&1; then
-      fail "reload kept ${gone} after its stanza was dropped"
+  for dev in bond0 vxlan0 br0 br0.10 dm0; do
+    if [ "${dev}" = bond0 ] && [ "${bond_ok}" != 1 ]; then continue; fi
+    if [ "${dev}" = vxlan0 ] && [ "${vxlan_ok}" != 1 ]; then continue; fi
+    if ip link show "${dev}" >/dev/null 2>&1; then
+      fail "reload kept ${dev} after its stanza was dropped"
     fi
   done
   echo "PASS: reload removed the devices of the dropped kind stanzas"

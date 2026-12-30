@@ -68,8 +68,8 @@ The interfaces files use the Debian ifupdown grammar, so an
 `/etc/network/interfaces` written for ifupdown works unmodified. Besides
 addressing, these option families declare devices the daemon creates and
 reconciles through the kernel: `vlan-id`/`vlan-raw-device` (implied by dot
-notation), `bridge-*`, `vrf`/`vrf-table`, the `vxlan-*` family, and the
-`bond-*` family:
+notation), `bridge-*`, `vrf`/`vrf-table`, the `vxlan-*` family, the
+`bond-*` family, and the ifupdown2 link-addon directive `link-type dummy`:
 
     auto bond0
     iface bond0
@@ -86,9 +86,15 @@ notation), `bridge-*`, `vrf`/`vrf-table`, the `vxlan-*` family, and the
         vxlan-remote-addr 10.30.0.2
         vxlan-dev eth1
 
+    auto dummy0
+    iface dummy0
+        link-type dummy
+
 `bond-slaves` enslaves the listed members; bringing the interface down releases
-and removes the device the stanza created. `docs/architecture.md` lists every
-option and its kernel attribute.
+and removes the device the stanza created. `link-type` creates a `dummy` device;
+every other kind keeps its own option family, so `link-type bond` is a
+configuration error rather than a second spelling of `bond-mode`.
+`docs/architecture.md` lists every option and its kernel attribute.
 
 
 Interface commands
@@ -111,11 +117,11 @@ kernel holds it, and does not consult the daemon.
 
 `ifreload` asks the running daemon to re-read all configuration and reconfigure
 every interface toward it. Kinds the configuration dropped lose their devices:
-a `bridge-*`, `bond-*`, `vxlan-*`, `vlan-id` or `vrf` stanza owns the device it
-creates, so removing the stanza releases the device's members and removes it.
-Interfaces the configuration only addresses keep their kernel state, as do
-devices no stanza declares. `ifreload` reports the outcome: a failed reload
-exits non-zero.
+a `bridge-*`, `bond-*`, `vxlan-*`, `vlan-id`, `vrf` or `link-type` stanza owns
+the device it creates, so removing the stanza releases the device's members and
+removes it. Interfaces the configuration only addresses keep their kernel
+state, as do devices no stanza declares. `ifreload` reports the outcome: a
+failed reload exits non-zero.
 
     ifreload
 

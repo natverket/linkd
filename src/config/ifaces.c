@@ -51,6 +51,7 @@ bool iface_is_bridge(const struct linkd_iface *ifc) {
   if (ifc->vrf_table >= 0) return false;
   if (ifc->vxlan_id >= 0) return false;
   if (iface_is_bond(ifc)) return false;
+  if (iface_is_dummy(ifc)) return false;
   return !strncmp(ifc->name, "br", 2);
 }
 
@@ -59,10 +60,15 @@ bool iface_is_vrf(const struct linkd_iface *ifc) {
   return ifc && ifc->vrf_table >= 0;
 }
 
+// `link-type dummy` marks a dummy device stanza (ifupdown2 link addon)
+bool iface_is_dummy(const struct linkd_iface *ifc) {
+  return ifc && ifc->link_type && !strcasecmp(ifc->link_type, "dummy");
+}
+
 bool iface_is_kind_device(const struct linkd_iface *ifc) {
   if (!ifc) return false;
   if (ifc->vlan_id >= 0) return ifc->vlan_raw_device || strchr(ifc->name, '.') != NULL;
-  return iface_is_vrf(ifc) || iface_is_bond(ifc) || iface_is_vxlan(ifc) || iface_is_bridge(ifc);
+  return iface_is_vrf(ifc) || iface_is_bond(ifc) || iface_is_vxlan(ifc) || iface_is_bridge(ifc) || iface_is_dummy(ifc);
 }
 
 // NULL method means static
@@ -148,6 +154,7 @@ void ifaces_free_list(struct linkd_iface *list) {
     free(cur->bond_slaves);
     free(cur->bond_primary);
     free(cur->bond_master);
+    free(cur->link_type);
     for (struct iface_bond_opt *o = cur->bond_opts, *onext; o; o = onext) {
       onext = o->next;
       free(o->name);
@@ -536,6 +543,20 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
         }
         iface->vrf_table = (int)v;
       }
+    }
+    // `link-type` (ifupdown2 link addon): `dummy` only, other kinds keep
+    // their own option families
+    else if (!strcasecmp("link-type", sub->name) || !strcasecmp("link_type", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`link-type` expects 1 arg");
+        goto fail;
+      }
+      if (strcasecmp(sub->argv[0], "dummy") != 0) {
+        cfg_error("`link-type` expects `dummy`, got `%s`", sub->argv[0]);
+        goto fail;
+      }
+      free(iface->link_type);
+      iface->link_type = strdup(sub->argv[0]);
     }
     // `vxlan-*` family (ifupdown2): a VXLAN device, created through netlink
     else if (!strcasecmp("vxlan-id", sub->name) || !strcasecmp("vxlan_id", sub->name)) {

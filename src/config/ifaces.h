@@ -61,6 +61,9 @@ struct linkd_iface {
   struct iface_bond_opt *bond_opts;    // rest of the bond-* family
   char                  *bond_master;  // legacy slave-side: join this bond
 
+  // `link-type` (ifupdown2 link addon): kind the daemon creates; "dummy"
+  char *link_type;
+
   int                 auto_flag; // `auto|allow-auto|allow-hotplug`
   struct linkd_iface *next;
 };
@@ -69,8 +72,9 @@ bool iface_is_bridge(const struct linkd_iface *ifc);
 bool iface_is_vrf(const struct linkd_iface *ifc);
 bool iface_is_bond(const struct linkd_iface *ifc);
 bool iface_is_vxlan(const struct linkd_iface *ifc);
+bool iface_is_dummy(const struct linkd_iface *ifc);
 // device the daemon creates by kind: vlan (raw device known), vrf, bond,
-// vxlan, bridge
+// vxlan, bridge, dummy
 bool iface_is_kind_device(const struct linkd_iface *ifc);
 bool iface_method_is(const struct linkd_iface *ifc, const char *method);
 

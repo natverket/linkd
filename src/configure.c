@@ -94,6 +94,20 @@ void iface_configure(const char *ifname) {
     rtnl_vrf_create(ifname, (uint32_t)iface->vrf_table);
   }
 
+  if (iface_is_dummy(iface)) {
+    struct rtnl_link_new cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.name = ifname;
+    cfg.kind = "dummy";
+    if (!if_nametoindex(ifname)) {
+      log_info("configure: %s dummy", ifname);
+      if (rtnl_link_add(&cfg) != 0) {
+        log_error("configure: %s dummy create failed: %s", ifname, strerror(errno));
+        return;
+      }
+    }
+  }
+
   if (iface_is_bond(iface)) {
     struct rtnl_link_new cfg;
     memset(&cfg, 0, sizeof(cfg));

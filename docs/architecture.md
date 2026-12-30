@@ -128,8 +128,9 @@ surface under that rule.
   `vxlan-dev`, `vxlan-port`, `vxlan-learning`, `vxlan-ttl`, the
   Debian/Cumulus-style `bond-mode`, `bond-slaves`, `bond-primary`,
   `bond-miimon` and the rest of the `bond-*` family under the same-named
-  kernel bonding attributes, the legacy slave-side `bond-master`, and the
-  hooks `pre-up`, `post-up`, `pre-down`, `post-down`, `up`, `down`.
+  kernel bonding attributes, the legacy slave-side `bond-master`, the
+  ifupdown2 link-addon `link-type`, and the hooks `pre-up`, `post-up`,
+  `pre-down`, `post-down`, `up`, `down`.
 - Dot notation implies a VLAN: `eth0.100` gets `vlan_id 100` without an explicit
   `vlan-raw-device`.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
@@ -153,6 +154,12 @@ surface under that rule.
   brought up like any other declared device, and members come up under it.
 - `vrf-table auto` allocates a free table id; reserved ids (default, main,
   local) are rejected.
+- `link-type dummy` (the ifupdown2 `link` addon directive) describes a dummy
+  device, created through the kernel when the interface comes up. `link-type`
+  takes `dummy` only: every other kind keeps its own option family, so
+  `link-type bond` is a configuration error rather than a second spelling of
+  `bond-mode`. ifupdown2 also lists `veth`, which needs a peer name the daemon
+  does not read yet.
 
 
 Configure and teardown
@@ -182,15 +189,15 @@ Reload:
     detached model
 
 A stanza that creates a device by kind (`vlan-id`, `bridge-*`, `vrf`,
-`bond-*`, `vxlan-*`) makes that device linkd-owned, and a dropped stanza takes
-its device with it: the slaves or ports are released first, dependents go
-before the devices they are built on, and an already-absent device is not an
-error. Devices linkd only addresses (physical interfaces, and stanzas with
-addressing alone) keep everything the kernel holds, and a device no stanza
-declares is never removed. A kind device that already existed when its stanza
-was first read is owned in the same way. A configuration that fails to load
-removes nothing. The initial apply at boot is not a reload: nothing counts as
-dropped there.
+`bond-*`, `vxlan-*`, `link-type`) makes that device linkd-owned, and a dropped
+stanza takes its device with it: the slaves or ports are released first,
+dependents go before the devices they are built on, and an already-absent
+device is not an error. Devices linkd only addresses (physical interfaces, and
+stanzas with addressing alone) keep everything the kernel holds, and a device
+no stanza declares is never removed. A kind device that already existed when
+its stanza was first read is owned in the same way. A configuration that fails
+to load removes nothing. The initial apply at boot is not a reload: nothing
+counts as dropped there.
 
 `ifup`/`ifdown` reach these paths through the kernel: they set the link's admin
 state, and the event loop does the rest. A hook is `execve`'d with argv from the

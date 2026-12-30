@@ -62,6 +62,10 @@ iface vxlan0
     vxlan-port 4789
     vxlan-learning off
     vxlan-ttl 64
+
+auto dummy0
+iface dummy0
+    link-type dummy
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -159,7 +163,19 @@ int main(int argc, char **argv) {
     fprintf(stderr, "vxlan port/learning/ttl wrong\n"); return 1;
   }
 
-  printf("parse ok: lo addrs %d, br0 ports %s, vlan %d, sourced dummy1, bond0/vxlan0 ok\n",
+  struct linkd_iface *dm = ifaces_find("dummy0");
+  if (!dm || !iface_is_dummy(dm) || !iface_is_kind_device(dm) || iface_is_bridge(dm)) {
+    fprintf(stderr, "dummy0 missing or not a dummy kind device\n"); return 1;
+  }
+  if (dm->link_type && strcmp(dm->link_type, "dummy")) { fprintf(stderr, "link-type value wrong\n"); return 1; }
+
+  // sourced file has no kind directive: not a device linkd owns
+  struct linkd_iface *d1 = ifaces_find("dummy1");
+  if (!d1 || iface_is_kind_device(d1) || iface_is_dummy(d1)) {
+    fprintf(stderr, "dummy1 must not be a kind device\n"); return 1;
+  }
+
+  printf("parse ok: lo addrs %d, br0 ports %s, vlan %d, sourced dummy1, bond0/vxlan0/dummy0 ok\n",
          addrc, br0->bridge_ports, vlan->vlan_id);
   return 0;
 }
@@ -304,5 +320,21 @@ printf 'iface vx1\n    vxlan-id 99999999\n' | \
 # unknown vxlan-* option: unclaimed directive, same convention as bridge-*
 printf 'iface vx2\n    vxlan-nonsense 1\n' | \
   parse_case vxlan-unknown "Unknown directive: vxlan-nonsense" fail
+
+# --- link-type (ifupdown2 link addon) ---
+printf 'iface lt1\n    link-type bridge\n' | \
+  parse_case link-type-kind "expects \`dummy\`" fail
+printf 'iface lt2\n    link-type\n' | \
+  parse_case link-type-noarg "expects 1 arg" fail
+cat > "${CFGDIR}/case-link-type-alias" <<'EOF'
+iface lt3
+    link_type dummy
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-link-type-alias" "${CFGDIR}" ok \
+    2>"${TMPDIR}/link-type-alias.err"; then
+  echo "FAIL: link_type/link-type alias did not parse" >&2
+  cat "${TMPDIR}/link-type-alias.err" >&2; exit 1
+fi
+echo "PASS: link_type and link-type spellings both parse"
 
 echo "==> test_parse done"
