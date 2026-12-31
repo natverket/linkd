@@ -36,6 +36,10 @@ iface br0
     bridge-stp off
     pre-up echo pre-up-br0
     post-up echo post-up-br0
+    pre-up echo pre-up-br0-second
+    up echo up-alias-br0
+    h2a-marker yes
+    totally-unknown aborts-not
 
 auto eth0.100
 iface eth0.100
@@ -131,7 +135,21 @@ int main(int argc, char **argv) {
 
   if (!br0)                { fprintf(stderr, "br0 not found\n"); return 1; }
   if (!br0->bridge_ports)  { fprintf(stderr, "br0 bridge-ports missing\n"); return 1; }
-  if (!br0->pre_up || !br0->post_up) { fprintf(stderr, "br0 hooks missing\n"); return 1; }
+  int preups = 0, postups = 0;
+  for (struct iface_hook *h = br0->pre_up; h; h = h->next) preups++;
+  for (struct iface_hook *h = br0->post_up; h; h = h->next) postups++;
+  if (preups != 2) { fprintf(stderr, "br0 pre-up repeats collapsed: %d\n", preups); return 1; }
+  if (postups != 2) { fprintf(stderr, "br0 up alias did not append to post-up: %d\n", postups); return 1; }
+  // interfaces(5): lists keep file order
+  if (strcmp(br0->post_up->cmd, "echo post-up-br0") || strcmp(br0->post_up->next->cmd, "echo up-alias-br0")) {
+    fprintf(stderr, "br0 post-up order wrong: %s | %s\n", br0->post_up->cmd, br0->post_up->next->cmd); return 1;
+  }
+  int marker = 0;
+  for (struct iface_option *o = br0->options; o; o = o->next) {
+    if (!strcasecmp(o->name, "h2a-marker") && o->value && !strcmp(o->value, "yes")) marker = 1;
+    if (!strcasecmp(o->name, "totally-unknown")) marker |= 2;
+  }
+  if (marker != 3) { fprintf(stderr, "br0 options bag incomplete: %d\n", marker); return 1; }
 
   if (!vlan || vlan->vlan_id != 100) { fprintf(stderr, "vlan missing or id != 100\n"); return 1; }
 
@@ -238,7 +256,8 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/budget" "${CFGDIR}" fail 2> "${TMPDIR}/bu
 fi
 assert_file_contains "${TMPDIR}/budget.err" "budget exceeded" "cnf_max_arg_len -> E2BIG"
 
-# unknown directive: unchanged message, clean failure
+# top-level unknown keyword: Debian calls it fatal ("misplaced option"),
+# clean failure here
 cat > "${CFGDIR}/unknown" <<'EOF'
 bogus-directive foo
 EOF
@@ -311,6 +330,16 @@ parse_case() { # parse_case NAME EXPECT MODE -- config body on stdin
   fi
   assert_file_contains "${TMPDIR}/case-${name}.err" "${expect}" "bond/vxlan case: ${name}"
 }
+parse_case_ok() { # parse_case_ok NAME -- config body on stdin; parse must pass
+  name="$1"
+  cat > "${CFGDIR}/case-${name}"
+  if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-${name}" "${CFGDIR}" ok \
+       2> "${TMPDIR}/case-${name}.err"; then
+    cat "${TMPDIR}/case-${name}.err" >&2
+    echo "FAIL: parse case '${name}' expected success" >&2; exit 1
+  fi
+  echo "PASS: parse case: ${name} ok"
+}
 # invalid bond enum value: rejected against the kernel option table
 printf 'iface bn1\n    bond-mode nosuchmode\n' | \
   parse_case bond-bad-value "invalid value" fail
@@ -330,9 +359,9 @@ echo "PASS: bond_x and bond-x spellings both parse"
 # vxlan-id out of the 24-bit VNI range
 printf 'iface vx1\n    vxlan-id 99999999\n' | \
   parse_case vxlan-range "vxlan-id" fail
-# unknown vxlan-* option: unclaimed directive, same convention as bridge-*
-printf 'iface vx2\n    vxlan-nonsense 1\n' | \
-  parse_case vxlan-unknown "Unknown directive: vxlan-nonsense" fail
+# unknown stanza option: bagged, not fatal (interfaces(5))
+printf 'iface vx2\n    vxlan-nonsense 1\n    h2a-unknown v\n' | \
+  parse_case_ok vxlan-unknown
 
 # --- link-type (ifupdown2 link addon) ---
 printf 'iface lt1\n    link-type bridge\n' | \

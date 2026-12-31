@@ -117,7 +117,7 @@ struct linkd_iface *ifaces_find(const char *name) {
 void ifaces_set_auto(const char *name, int flag) {
   struct linkd_iface *cur = ifaces_find(name);
   if (cur) {
-    cur->auto_flag = flag;
+    cur->auto_flag |= flag;
     return;
   }
   // placeholder: `auto` may precede `iface`
@@ -144,10 +144,32 @@ void ifaces_free_list(struct linkd_iface *list) {
     free(cur->broadcast);
     free(cur->hwaddress);
     free(cur->vlan_raw_device);
-    free(cur->pre_up);
-    free(cur->post_up);
-    free(cur->pre_down);
-    free(cur->post_down);
+    for (struct iface_hook *h = cur->pre_up, *hnext; h; h = hnext) {
+      hnext = h->next;
+      free(h->cmd);
+      free(h);
+    }
+    for (struct iface_hook *h = cur->post_up, *hnext; h; h = hnext) {
+      hnext = h->next;
+      free(h->cmd);
+      free(h);
+    }
+    for (struct iface_hook *h = cur->pre_down, *hnext; h; h = hnext) {
+      hnext = h->next;
+      free(h->cmd);
+      free(h);
+    }
+    for (struct iface_hook *h = cur->post_down, *hnext; h; h = hnext) {
+      hnext = h->next;
+      free(h->cmd);
+      free(h);
+    }
+    for (struct iface_option *o = cur->options, *onext2; o; o = onext2) {
+      onext2 = o->next;
+      free(o->name);
+      free(o->value);
+      free(o);
+    }
     free(cur->bridge_ports);
     free(cur->bridge_stp);
     free(cur->vrf_master);
@@ -224,6 +246,47 @@ static char *join_args(const struct cnf_directive *sub) {
   return cmd;
 }
 
+// repeats accumulate, file order (interfaces(5)); takes ownership of cmd
+static int iface_add_hook(struct iface_hook **list, char *cmd) {
+  struct iface_hook *h = calloc(1, sizeof(*h));
+  if (!h) {
+    free(cmd);
+    return -1;
+  }
+  h->cmd = cmd;
+  while (*list) list = &(*list)->next;
+  *list = h;
+  return 0;
+}
+
+// IF_<OPTION> bag; last value per name wins
+static void iface_add_option(struct linkd_iface *iface, const char *name, char *value) {
+  struct iface_option *o;
+
+  for (o = iface->options; o; o = o->next) {
+    if (!strcasecmp(o->name, name)) {
+      free(o->value);
+      o->value = value;
+      return;
+    }
+  }
+  o = calloc(1, sizeof(*o));
+  if (!o) {
+    free(value);
+    return;
+  }
+  o->name  = strdup(name);
+  o->value = value;
+  if (!o->name) {
+    free(o->value);
+    free(o);
+    return;
+  }
+  struct iface_option **pp = &iface->options;
+  while (*pp) pp = &(*pp)->next;
+  *pp = o;
+}
+
 // bond option name/value against the IFLA_BOND_* table in rtnl.c
 static int bond_opt_check(const char *opt, const char *value, const char *directive) {
   int rc = rtnl_bond_opt_check(opt, value);
@@ -245,14 +308,15 @@ static void iface_add_bond_opt(struct linkd_iface *iface, const char *name, cons
   cur->next = o;
 }
 
-// auto <if> [<if> ...]
+// auto <if>...; allow-hotplug sets IFACE_HOTPLUG (ifup(8) classes)
 struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
   (void)fd;
   (void)udata_reg;
   (void)udata_parse;
+  int bits = !strcasecmp(dir->name, "allow-hotplug") ? IFACE_HOTPLUG : IFACE_AUTO;
   int i;
   for (i = 0; i < (int)dir->argc; i++) {
-    ifaces_set_auto(dir->argv[i], 1);
+    ifaces_set_auto(dir->argv[i], bits);
   }
   return NULL; // dir: registry-owned
 }
@@ -330,6 +394,17 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
     sub = cnf_directive_read(fd);
     if (!sub) return NULL; // NULL: EOF (cnf_errno 0) or error; end stanza
 
+    // stanza boundary: top-level keywords end it (interfaces(5) FILE FORMAT)
+    if (!strcasecmp(sub->name, "auto") || !strcasecmp(sub->name, "allow-auto") ||
+        !strcasecmp(sub->name, "allow-hotplug") || !strcasecmp(sub->name, "iface") ||
+        !strcasecmp(sub->name, "mapping") || !strcasecmp(sub->name, "source") ||
+        !strcasecmp(sub->name, "source-directory") || !strcasecmp(sub->name, "rename")) {
+      return sub; // registry re-dispatch; no free
+    }
+
+    // IF_<OPTION> covers every stanza option (interfaces(5)); unknown kept, no abort
+    iface_add_option(iface, sub->name, sub->argc ? join_args(sub) : strdup(""));
+
     if (0) {
     } else if (!strcasecmp("address", sub->name)) {
       if (sub->argc < 1 || sub->argc > 2) {
@@ -398,86 +473,45 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
         cfg_error("`pre-up` expects at least 1 arg");
         goto fail;
       }
-      size_t len = 0;
-      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
-      char *cmd = calloc(1, len + 1);
-      for (int i = 0; i < (int)sub->argc; i++) {
-        strcat(cmd, sub->argv[i]);
-        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
-      }
-      free(iface->pre_up);
-      iface->pre_up = cmd;
+      char *cmd = join_args(sub);
+      if (cmd) iface_add_hook(&iface->pre_up, cmd);
     } else if (!strcasecmp("post-up", sub->name) || !strcasecmp("post_up", sub->name)) {
       if (sub->argc < 1) {
         cfg_error("`post-up` expects at least 1 arg");
         goto fail;
       }
-      size_t len = 0;
-      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
-      char *cmd = calloc(1, len + 1);
-      for (int i = 0; i < (int)sub->argc; i++) {
-        strcat(cmd, sub->argv[i]);
-        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
-      }
-      free(iface->post_up);
-      iface->post_up = cmd;
+      char *cmd = join_args(sub);
+      if (cmd) iface_add_hook(&iface->post_up, cmd);
     } else if (!strcasecmp("pre-down", sub->name) || !strcasecmp("pre_down", sub->name)) {
       if (sub->argc < 1) {
         cfg_error("`pre-down` expects at least 1 arg");
         goto fail;
       }
-      size_t len = 0;
-      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
-      char *cmd = calloc(1, len + 1);
-      for (int i = 0; i < (int)sub->argc; i++) {
-        strcat(cmd, sub->argv[i]);
-        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
-      }
-      free(iface->pre_down);
-      iface->pre_down = cmd;
+      char *cmd = join_args(sub);
+      if (cmd) iface_add_hook(&iface->pre_down, cmd);
     } else if (!strcasecmp("post-down", sub->name) || !strcasecmp("post_down", sub->name)) {
       if (sub->argc < 1) {
         cfg_error("`post-down` expects at least 1 arg");
         goto fail;
       }
-      size_t len = 0;
-      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
-      char *cmd = calloc(1, len + 1);
-      for (int i = 0; i < (int)sub->argc; i++) {
-        strcat(cmd, sub->argv[i]);
-        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
-      }
-      free(iface->post_down);
-      iface->post_down = cmd;
+      char *cmd = join_args(sub);
+      if (cmd) iface_add_hook(&iface->post_down, cmd);
     } else if (!strcasecmp("up", sub->name)) {
-      // alias for post-up
+      // alias onto post-up, file order kept (interfaces(5))
       if (sub->argc < 1) {
         cfg_error("`up` expects at least 1 arg");
         goto fail;
       }
-      size_t len = 0;
-      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
-      char *cmd = calloc(1, len + 1);
-      for (int i = 0; i < (int)sub->argc; i++) {
-        strcat(cmd, sub->argv[i]);
-        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
-      }
-      free(iface->post_up);
-      iface->post_up = cmd;
+      char *cmd = join_args(sub);
+      if (cmd) iface_add_hook(&iface->post_up, cmd);
     } else if (!strcasecmp("down", sub->name)) {
+      // alias onto pre-down (interfaces(5))
       if (sub->argc < 1) {
         cfg_error("`down` expects at least 1 arg");
         goto fail;
       }
-      size_t len = 0;
-      for (int i = 0; i < (int)sub->argc; i++) len += strlen(sub->argv[i]) + 1;
-      char *cmd = calloc(1, len + 1);
-      for (int i = 0; i < (int)sub->argc; i++) {
-        strcat(cmd, sub->argv[i]);
-        if (i + 1 < (int)sub->argc) strcat(cmd, " ");
-      }
-      free(iface->pre_down);
-      iface->pre_down = cmd;
+      char *cmd = join_args(sub);
+      if (cmd) iface_add_hook(&iface->pre_down, cmd);
     } else if (!strcasecmp("bridge-ports", sub->name) || !strcasecmp("bridge_ports", sub->name)) {
       if (sub->argc < 1) {
         cfg_error("`bridge-ports` expects at least 1 arg");
@@ -654,9 +688,8 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       // rest of the family: same-named kernel bond attributes
       if (sub->argc != 1 || bond_opt_check(sub->name + 5, sub->argv[0], sub->name) != 0) goto fail;
       iface_add_bond_opt(iface, sub->name + 5, sub->argv[0]);
-    } else {
-      return sub; // unclaimed: registry re-dispatch; no free
     }
+    // unknown option: bagged, not an error (interfaces(5))
     cnf_directive_free(sub);
   }
 

@@ -1,10 +1,15 @@
 #define _GNU_SOURCE
 
+#include <ctype.h>
 #include <errno.h>
 #include <net/if.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "rxi/log.h"
 
@@ -13,14 +18,180 @@
 #include "dhcp.h"
 #include "netlink/rtnl.h"
 
-static int run_hook(const char *cmd) {
-  if (!cmd || !*cmd) return 0;
+extern char **environ;
+
+#define HOOK_OWN_MAX 96
+#define HOOK_ENV_MAX (HOOK_OWN_MAX + 64)
+
+// own: malloc'd K=V strings (freed by hook_env_free); final: execve vector
+// (own + borrowed environ)
+struct hook_env {
+  char *own[HOOK_OWN_MAX];
+  int   n_own;
+  char *final[HOOK_ENV_MAX];
+};
+
+static void hook_env_put(struct hook_env *e, const char *key, const char *val) {
+  char *buf;
+
+  if (e->n_own >= HOOK_OWN_MAX) return;
+  if (asprintf(&buf, "%s=%s", key, val) < 0) return;
+  e->own[e->n_own++] = buf;
+}
+
+static int own_defines(struct hook_env *e, const char *key, size_t klen) {
+  for (int i = 0; i < e->n_own; i++) {
+    if (!strncmp(e->own[i], key, klen) && e->own[i][klen] == '=') return 1;
+  }
+  return 0;
+}
+
+static void hook_env_finalize(struct hook_env *e) {
+  int n = 0;
+
+  for (int i = 0; i < e->n_own && n < HOOK_ENV_MAX - 1; i++) e->final[n++] = e->own[i];
+  for (char **p = environ; *p && n < HOOK_ENV_MAX - 1; p++) {
+    char *eq = strchr(*p, '=');
+    if (!eq) continue;
+    if (own_defines(e, *p, (size_t)(eq - *p))) continue;
+    e->final[n++] = *p;
+  }
+  e->final[n] = NULL;
+}
+
+static void hook_env_free(struct hook_env *e) {
+  for (int i = 0; i < e->n_own; i++) free(e->own[i]);
+  e->n_own = 0;
+}
+
+// option name -> IF_<OPTION>: upper, '-' -> '_', other non-alnum dropped (interfaces(5))
+static void opt_var_name(const char *src, char *out, size_t len) {
+  size_t o = 0;
+  for (const char *p = src; *p && o + 1 < len; p++) {
+    char c = *p;
+    if (c == '-') c = '_';
+    if (!isalnum((unsigned char)c) && c != '_') continue;
+    out[o++] = (char)toupper((unsigned char)c);
+  }
+  out[o] = '\0';
+}
+
+// upstream static exports IF_ADDRESS unprefixed + IF_NETMASK/IF_BROADCAST from CIDR len (interfaces(5))
+static void derive_v4_env(struct hook_env *e, const char *addr_cidr, int have_netmask, int have_broadcast) {
+  unsigned a0, a1, a2, a3;
+  int      len;
+  char     buf[64];
+
+  if (sscanf(addr_cidr, "%u.%u.%u.%u/%d", &a0, &a1, &a2, &a3, &len) != 5) return;
+  if (len < 0 || len > 32 || a0 > 255 || a1 > 255 || a2 > 255 || a3 > 255) return;
+  uint32_t raw  = (a0 << 24) | (a1 << 16) | (a2 << 8) | a3;
+  uint32_t mask = len == 0 ? 0 : (0xFFFFFFFFu << (32 - len));
+  if (!have_netmask) {
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (mask >> 24) & 255, (mask >> 16) & 255, (mask >> 8) & 255, mask & 255);
+    hook_env_put(e, "IF_NETMASK", buf);
+  }
+  if (!have_broadcast) {
+    uint32_t b = raw | ~mask;
+    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (b >> 24) & 255, (b >> 16) & 255, (b >> 8) & 255, b & 255);
+    hook_env_put(e, "IF_BROADCAST", buf);
+  }
+}
+
+static void hook_env_build(
+  struct hook_env          *e,
+  const struct linkd_iface *iface,
+  const char               *ifname,
+  const char               *phase,
+  const char               *mode
+) {
+  char var[72];
+  char stripped[128];
+  int  have_netmask = 0, have_broadcast = 0;
+
+  e->n_own = 0;
+  hook_env_put(e, "IFACE", ifname);
+  hook_env_put(e, "LOGICAL", iface->name);
+  hook_env_put(e, "ADDRIFACE", ifname);
+  hook_env_put(e, "ADDRFAM", iface->family ? iface->family : "");
+  hook_env_put(e, "METHOD", iface->method ? iface->method : "static");
+  hook_env_put(e, "MODE", mode);
+  hook_env_put(e, "PHASE", phase);
+  hook_env_put(e, "VERBOSITY", "0");
+  for (const struct iface_option *o = iface->options; o; o = o->next) {
+    if (!strcasecmp(o->name, "netmask"))
+      have_netmask = 1;
+    else if (!strcasecmp(o->name, "broadcast"))
+      have_broadcast = 1;
+  }
+  for (const struct iface_option *o = iface->options; o; o = o->next) {
+    if (!strcasecmp(o->name, "address")) {
+      size_t l = strcspn(o->value, "/");
+      if (l >= sizeof(stripped)) l = sizeof(stripped) - 1;
+      memcpy(stripped, o->value, l);
+      stripped[l] = '\0';
+      hook_env_put(e, "IF_ADDRESS", stripped);
+      derive_v4_env(e, o->value, have_netmask, have_broadcast);
+      continue;
+    }
+    opt_var_name(o->name, var + 3, sizeof(var) - 3);
+    memcpy(var, "IF_", 3);
+    hook_env_put(e, var, o->value ? o->value : "");
+  }
+}
+
+static int run_hook(char *cmd, struct hook_env *e) {
+  pid_t pid;
+  int   status;
+
   log_info("configure: hook: %s", cmd);
-  if (system(cmd) != 0) {
+  pid = fork();
+  if (pid < 0) {
+    log_warn("configure: hook fork: %s", strerror(errno));
+    return -1;
+  }
+  if (pid == 0) {
+    char  sh[]   = "/bin/sh";
+    char  flag[] = "-c";
+    char *argv[] = {sh, flag, cmd, NULL};
+    signal(SIGPIPE, SIG_DFL);
+    execve("/bin/sh", argv, e->final);
+    _exit(127);
+  }
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) {
+      log_warn("configure: hook waitpid: %s", strerror(errno));
+      return -1;
+    }
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
     log_warn("configure: hook `%s` failed", cmd);
     return -1;
   }
   return 0;
+}
+
+static int run_phase(
+  struct iface_hook        *list,
+  const struct linkd_iface *iface,
+  const char               *ifname,
+  const char               *phase,
+  const char               *mode
+) {
+  struct hook_env e;
+  int             rc = 0;
+
+  if (!list) return 0;
+  e.n_own = 0;
+  hook_env_build(&e, iface, ifname, phase, mode);
+  hook_env_finalize(&e);
+  for (; list; list = list->next) {
+    if (run_hook(list->cmd, &e) != 0) {
+      rc = -1;
+      break;
+    }
+  }
+  hook_env_free(&e);
+  return rc;
 }
 
 // stanza bond options into builder attributes; rtnl_bond_opt_set logs reasons
@@ -67,7 +238,7 @@ void iface_configure(const char *ifname) {
   struct linkd_iface *iface = ifaces_find(ifname);
   if (!iface) return;
 
-  if (iface->pre_up && run_hook(iface->pre_up) != 0) return;
+  if (run_phase(iface->pre_up, iface, ifname, "pre-up", "start") != 0) return;
 
   if (iface->vlan_id >= 0) {
     const char *raw = iface->vlan_raw_device;
@@ -205,7 +376,7 @@ void iface_configure(const char *ifname) {
   }
   if (iface->mtu) rtnl_link_set_mtu(ifname, iface->mtu);
   if (iface->hwaddress) rtnl_link_set_hwaddr(ifname, iface->hwaddress);
-  if (iface->post_up) run_hook(iface->post_up);
+  run_phase(iface->post_up, iface, ifname, "post-up", "start");
 }
 
 // kernel flushes addrs/routes on link-down; a master delete releases members
@@ -214,12 +385,12 @@ void iface_configure(const char *ifname) {
 static void iface_down(const struct linkd_iface *iface) {
   const char *ifname = iface->name;
 
-  if (iface->pre_down && run_hook(iface->pre_down) != 0) return;
+  if (run_phase(iface->pre_down, iface, ifname, "pre-down", "stop") != 0) return;
   dhcp_stop(ifname);
   rtnl_link_down(ifname);
   if (iface_is_bond(iface) && iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
   if (iface_owns_device(iface)) iface_del_created(ifname);
-  if (iface->post_down) run_hook(iface->post_down);
+  run_phase(iface->post_down, iface, ifname, "post-down", "stop");
 }
 
 void iface_teardown(const char *ifname) {

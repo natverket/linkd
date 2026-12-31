@@ -23,26 +23,44 @@ struct iface_bond_opt {
   struct iface_bond_opt *next;
 };
 
+// one hook command; up/down alias onto post-up/pre-down, file order kept (interfaces(5))
+struct iface_hook {
+  char              *cmd;
+  struct iface_hook *next;
+};
+
+// stanza option for IF_<OPTION> env; all recorded, unknown included (interfaces(5))
+struct iface_option {
+  char                *name;  // as written
+  char                *value; // args joined by single spaces
+  struct iface_option *next;
+};
+
+// auto_flag bits (ifup(8) -a class semantics)
+#define IFACE_AUTO    1 // auto|allow-auto class (ifup(8) -a)
+#define IFACE_HOTPLUG 2 // allow-hotplug class (ifup(8) -a)
+
 struct linkd_iface {
-  char              *name;
-  char              *method; // static|dhcp|loopback|manual; NULL = static
-  char              *family; // inet|inet6|NULL
-  struct iface_addr *addrs;
-  char              *gateway;
-  char              *broadcast;
-  int                mtu; // 0 = unset
-  char              *hwaddress;
-  char              *vlan_raw_device;
-  int                vlan_id; // -1 = unset, 1..4094
-  char              *pre_up;
-  char              *post_up;
-  char              *pre_down;
-  char              *post_down;
-  char              *bridge_ports;      // space-separated
-  char              *bridge_stp;        // "on"/"off"
-  int                bridge_vlan_aware; // -1 unset, 0 no, 1 yes
-  int                vrf_table;         // -1 unset; else iface is the VRF device
-  char              *vrf_master;        // named VRF this iface joins
+  char                *name;
+  char                *method; // static|dhcp|loopback|manual; NULL = static
+  char                *family; // inet|inet6|NULL
+  struct iface_addr   *addrs;
+  char                *gateway;
+  char                *broadcast;
+  int                  mtu; // 0 = unset
+  char                *hwaddress;
+  char                *vlan_raw_device;
+  int                  vlan_id; // -1 = unset, 1..4094
+  struct iface_hook   *pre_up;
+  struct iface_hook   *post_up;
+  struct iface_hook   *pre_down;
+  struct iface_hook   *post_down;
+  struct iface_option *options;
+  char                *bridge_ports;      // space-separated
+  char                *bridge_stp;        // "on"/"off"
+  int                  bridge_vlan_aware; // -1 unset, 0 no, 1 yes
+  int                  vrf_table;         // -1 unset; else iface is the VRF device
+  char                *vrf_master;        // named VRF this iface joins
 
   // vxlan-* family (ifupdown2); vxlan-id marks a VXLAN device stanza
   int   vxlan_id;          // -1 unset, 0..16777215
@@ -64,7 +82,7 @@ struct linkd_iface {
   // `link-type` (ifupdown2 link addon): kind the daemon creates; "dummy"
   char *link_type;
 
-  int                 auto_flag; // `auto|allow-auto|allow-hotplug`
+  int                 auto_flag; // IFACE_AUTO|IFACE_HOTPLUG bits
   struct linkd_iface *next;
 };
 
