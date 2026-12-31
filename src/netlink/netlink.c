@@ -300,9 +300,9 @@ static int handle_link(struct nlmsghdr *nh) {
     // configure-on-UP: auto/hotplug classes only (ifup(8) --allow)
     struct linkd_iface *cfg = ifaces_find(ifname);
     if (cfg && cfg->auto_flag && !iface_is_applied(ifname)) iface_configure(ifname);
-  } else if (!up && prev == 1)
-    iface_teardown(ifname);
-  else if (!up && prev == -1) {
+  } else if (!up && prev == 1) {
+    if (!iface_consume_teardown(ifname)) iface_teardown(ifname);
+  } else if (!up && prev == -1) {
     struct linkd_iface *cfg = ifaces_find(ifname);
     // hotplug class includes auto (ifup --allow=hotplug)
     if (cfg && (cfg->auto_flag & (IFACE_AUTO | IFACE_HOTPLUG))) {

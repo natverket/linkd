@@ -234,40 +234,109 @@ static void iface_del_created(const char *ifname) {
   if (rtnl_link_del(ifname) != 0) log_error("configure: delete %s failed: %s", ifname, strerror(errno));
 }
 
-// iface applied-state table, keyed by iface name
-#define APPLIED_MAX 64
-static struct {
-  char name[IF_NAMESIZE];
-  int  applied;
-} applied[APPLIED_MAX];
+enum applied_state {
+  ST_APPLIED,
+  ST_TORNDOWN,
+};
 
-static int *applied_slot(const char *name, int create) {
-  for (int i = 0; i < APPLIED_MAX; i++) {
-    if (applied[i].applied && !strcmp(applied[i].name, name)) return &applied[i].applied;
-  }
-  if (!create) return NULL;
-  for (int i = 0; i < APPLIED_MAX; i++) {
-    if (!applied[i].applied) {
-      snprintf(applied[i].name, sizeof(applied[i].name), "%s", name);
-      applied[i].applied = 1;
-      return &applied[i].applied;
-    }
+// dynamic applied-state list, insertion order kept (ifdown -a order = state
+// file order); mirrors the dhcp restart list; no fixed cap
+struct applied_ent {
+  char                name[IF_NAMESIZE];
+  enum applied_state  state;
+  struct applied_ent *next;
+};
+
+static struct applied_ent *applied;
+
+static struct applied_ent *applied_find(const char *name) {
+  for (struct applied_ent *a = applied; a; a = a->next) {
+    if (!strcmp(a->name, name)) return a;
   }
   return NULL;
 }
 
+// insert as APPLIED; NULL on OOM, loudly
+static struct applied_ent *applied_add(const char *name, enum applied_state state) {
+  struct applied_ent **tail = &applied;
+  struct applied_ent  *a    = calloc(1, sizeof(*a));
+
+  if (!a) {
+    log_error("configure: applied list alloc failed for %s", name);
+    return NULL;
+  }
+  snprintf(a->name, sizeof(a->name), "%s", name);
+  a->state = state;
+  while (*tail) tail = &(*tail)->next;
+  *tail = a;
+  return a;
+}
+
+static void applied_unlink(struct applied_ent *victim) {
+  struct applied_ent **pp = &applied;
+
+  while (*pp) {
+    if (*pp == victim) {
+      *pp = victim->next;
+      free(victim);
+      return;
+    }
+    pp = &(*pp)->next;
+  }
+}
+
 int iface_is_applied(const char *ifname) {
-  int *p = applied_slot(ifname, 0);
-  return p ? *p : 0;
+  struct applied_ent *a = applied_find(ifname);
+
+  return a && a->state == ST_APPLIED;
 }
 
 void iface_applied_set(const char *ifname) {
-  (void)applied_slot(ifname, 1);
+  struct applied_ent *a = applied_find(ifname);
+
+  if (a)
+    a->state = ST_APPLIED;
+  else
+    (void)applied_add(ifname, ST_APPLIED);
 }
 
 void iface_applied_clear(const char *ifname) {
-  int *p = applied_slot(ifname, 0);
-  if (p) *p = 0;
+  struct applied_ent *a = applied_find(ifname);
+
+  if (a) applied_unlink(a);
+}
+
+// mark of an issued teardown; its self-caused down event consumes the mark
+void iface_teardown_mark(const char *ifname) {
+  struct applied_ent *a = applied_find(ifname);
+
+  if (a)
+    a->state = ST_TORNDOWN;
+  else
+    (void)applied_add(ifname, ST_TORNDOWN);
+}
+
+int iface_consume_teardown(const char *ifname) {
+  struct applied_ent *a = applied_find(ifname);
+
+  if (a && a->state == ST_TORNDOWN) {
+    applied_unlink(a);
+    return 1;
+  }
+  return 0;
+}
+
+// ifdown -a: tear down every applied iface in insertion order. next is saved
+// because teardown may unlink nodes; a marked node flips to TORNDOWN and is
+// skipped by the state test rather than revisited.
+void iface_down_all(void) {
+  struct applied_ent *a = applied;
+
+  while (a) {
+    struct applied_ent *next = a->next;
+    if (a->state == ST_APPLIED) iface_teardown(a->name);
+    a = next;
+  }
 }
 
 // interfaces(5) pre-up failure state: not configured, link not up
@@ -432,11 +501,10 @@ int iface_configure(const char *ifname) {
 static void iface_down(struct linkd_iface *iface) {
   const char *ifname = iface->name;
 
-  // ifupdown aborts ifdown on pre-down failure: link stays up
   if (run_phase(iface->pre_down, iface, ifname, "pre-down", "stop") != 0) return;
   dhcp_stop(ifname);
   rtnl_link_down(ifname);
-  iface_applied_clear(ifname);
+  iface_teardown_mark(ifname);
   if (iface_is_bond(iface) && iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
   if (iface_owns_device(iface)) iface_del_created(ifname);
   run_phase(iface->post_down, iface, ifname, "post-down", "stop");

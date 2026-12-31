@@ -11,6 +11,9 @@ void iface_teardown(const char *ifname);
 int  iface_is_applied(const char *ifname);
 void iface_applied_set(const char *ifname);
 void iface_applied_clear(const char *ifname);
+void iface_teardown_mark(const char *ifname);
+int  iface_consume_teardown(const char *ifname);
+void iface_down_all(void);
 
 // dropped stanza: teardown plus device removal; entry from the previous model
 void iface_teardown_removed(struct linkd_iface *iface);
