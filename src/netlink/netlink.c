@@ -30,7 +30,7 @@
 
 #define NL_BUFSZ (64 * 1024)
 
-// VRF masters: ifindex -> table+name (few expected)
+// VRF masters: ifindex -> table+name (count = VRF stanzas)
 struct vrf_master {
   int      ifindex;
   uint32_t table;
@@ -43,13 +43,24 @@ struct vrf_member {
   int master;
 };
 
-#define VRF_MAX_MASTERS 64
-#define VRF_MAX_MEMBERS 256
+static struct vrf_master *vrf_masters;
+static size_t             vrf_master_count;
+static size_t             vrf_master_cap;
+static struct vrf_member *vrf_members;
+static size_t             vrf_member_count;
+static size_t             vrf_member_cap;
 
-static struct vrf_master vrf_masters[VRF_MAX_MASTERS];
-static int               vrf_master_count = 0;
-static struct vrf_member vrf_members[VRF_MAX_MEMBERS];
-static int               vrf_member_count = 0;
+// append one element; capacity doubles, no fixed cap
+static void *arr_append(void **arr, size_t *n, size_t *cap, size_t esz) {
+  if (*n == *cap) {
+    size_t want  = *cap ? *cap * 2 : 16;
+    void  *grown = realloc(*arr, want * esz);
+    if (!grown) return NULL;
+    *arr = grown;
+    *cap = want;
+  }
+  return (char *)(*arr) + ((*n)++) * esz;
+}
 
 static uint32_t nl_seq = 0;
 
@@ -59,35 +70,34 @@ static void vrf_map_reset(void) {
 }
 
 static struct vrf_master *vrf_master_find(int ifindex) {
-  int i;
-  for (i = 0; i < vrf_master_count; i++) {
+  for (size_t i = 0; i < vrf_master_count; i++) {
     if (vrf_masters[i].ifindex == ifindex) return &vrf_masters[i];
   }
   return NULL;
 }
 
 static void vrf_master_set(int ifindex, uint32_t table, const char *name) {
-  struct vrf_master *m = vrf_master_find(ifindex);
-  if (m) {
-    m->table = table;
+  struct vrf_master *master = vrf_master_find(ifindex);
+  if (master) {
+    master->table = table;
   } else {
-    if (vrf_master_count >= VRF_MAX_MASTERS) {
-      log_warn("netlink: vrf master table full, ignoring %s", name ? name : "?");
+    master = arr_append((void **)&vrf_masters, &vrf_master_count, &vrf_master_cap, sizeof(*master));
+    if (!master) {
+      log_warn("netlink: vrf master alloc failed, ignoring %s", name ? name : "?");
       return;
     }
-    m          = &vrf_masters[vrf_master_count++];
-    m->ifindex = ifindex;
-    m->table   = table;
+    master->ifindex = ifindex;
+    master->table   = table;
+    master->name[0] = '\0';
   }
   if (name) {
-    strncpy(m->name, name, sizeof(m->name) - 1);
-    m->name[sizeof(m->name) - 1] = '\0';
+    strncpy(master->name, name, sizeof(master->name) - 1);
+    master->name[sizeof(master->name) - 1] = '\0';
   }
 }
 
 static void vrf_master_remove(int ifindex) {
-  int i;
-  for (i = 0; i < vrf_master_count; i++) {
+  for (size_t i = 0; i < vrf_master_count; i++) {
     if (vrf_masters[i].ifindex == ifindex) {
       vrf_masters[i] = vrf_masters[--vrf_master_count];
       return;
@@ -96,22 +106,23 @@ static void vrf_master_remove(int ifindex) {
 }
 
 static void vrf_member_set(int ifindex, int master) {
-  int i;
-  for (i = 0; i < vrf_member_count; i++) {
+  for (size_t i = 0; i < vrf_member_count; i++) {
     if (vrf_members[i].ifindex == ifindex) {
       vrf_members[i].master = master;
       return;
     }
   }
-  if (vrf_member_count >= VRF_MAX_MEMBERS) return;
-  vrf_members[vrf_member_count].ifindex = ifindex;
-  vrf_members[vrf_member_count].master  = master;
-  vrf_member_count++;
+  struct vrf_member *member = arr_append((void **)&vrf_members, &vrf_member_count, &vrf_member_cap, sizeof(*member));
+  if (!member) {
+    log_warn("netlink: vrf member alloc failed for ifindex %d", ifindex);
+    return;
+  }
+  member->ifindex = ifindex;
+  member->master  = master;
 }
 
 static void vrf_member_remove(int ifindex) {
-  int i;
-  for (i = 0; i < vrf_member_count; i++) {
+  for (size_t i = 0; i < vrf_member_count; i++) {
     if (vrf_members[i].ifindex == ifindex) {
       vrf_members[i] = vrf_members[--vrf_member_count];
       return;
@@ -121,8 +132,8 @@ static void vrf_member_remove(int ifindex) {
 
 // owning table: master's, MAIN when unenslaved/unknown
 static uint32_t vrf_table_of_iface(int ifindex) {
-  int i;
-  int master = 0;
+  size_t i;
+  int    master = 0;
   for (i = 0; i < vrf_member_count; i++) {
     if (vrf_members[i].ifindex == ifindex) {
       master = vrf_members[i].master;
@@ -164,31 +175,31 @@ struct link_seen {
   int  up;
 };
 
-#define LINK_SEEN_MAX 256
-static struct link_seen links_seen[LINK_SEEN_MAX];
-static int              links_seen_n = 0;
+static struct link_seen *links_seen;
+static size_t            links_seen_n;
+static size_t            links_seen_cap;
 
 // returns previous state, -1 unseen
 static int link_seen_update(const char *name, int up) {
-  int i;
-  for (i = 0; i < links_seen_n; i++) {
+  for (size_t i = 0; i < links_seen_n; i++) {
     if (!strcmp(links_seen[i].name, name)) {
       int prev         = links_seen[i].up;
       links_seen[i].up = up;
       return prev;
     }
   }
-  if (links_seen_n < LINK_SEEN_MAX) {
-    snprintf(links_seen[links_seen_n].name, IF_NAMESIZE, "%s", name);
-    links_seen[links_seen_n].up = up;
-    links_seen_n++;
+  struct link_seen *seen = arr_append((void **)&links_seen, &links_seen_n, &links_seen_cap, sizeof(*seen));
+  if (!seen) {
+    log_warn("netlink: seen list alloc failed for %s", name);
+    return -1;
   }
+  snprintf(seen->name, IF_NAMESIZE, "%s", name);
+  seen->up = up;
   return -1;
 }
 
 static void link_seen_drop(const char *name) {
-  int i;
-  for (i = 0; i < links_seen_n; i++) {
+  for (size_t i = 0; i < links_seen_n; i++) {
     if (!strcmp(links_seen[i].name, name)) {
       links_seen[i] = links_seen[--links_seen_n];
       return;
@@ -409,21 +420,26 @@ static int handle_nlmsg(struct nlmsghdr *nh) {
   }
 }
 
+// 2 MB target; SO_RCVBUFFORCE needs CAP_NET_ADMIN, plain SO_RCVBUF clamps to rmem_max
+static void nl_rcvbuf_grow(int fd) {
+  int want = 2 * 1024 * 1024;
+
+  if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &want, sizeof(want)) != 0) {
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+  }
+}
+
 int nl_open(void) {
   struct sockaddr_nl addr;
   int                fd;
   int                sndbuf = 256 * 1024;
-  int                rcvbuf = 2 * 1024 * 1024;
 
   fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
   if (fd < 0) {
     log_error("netlink: socket failed: %s", strerror(errno));
     return -1;
   }
-  // SO_RCVBUFFORCE may fail unprivileged: non-fatal
-  if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &rcvbuf, sizeof(rcvbuf)) != 0) {
-    log_warn("netlink: SO_RCVBUFFORCE failed: %s", strerror(errno));
-  }
+  nl_rcvbuf_grow(fd);
   setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
 
   memset(&addr, 0, sizeof(addr));
@@ -440,6 +456,8 @@ int nl_open(void) {
 }
 
 // one GET*+DUMP, replies via handle_nlmsg
+// dumps ride the mirror socket: kernel FIFO orders queued events before dump
+// replies, so replayed transitions match the states the dump records
 int nl_dump(int fd, uint16_t type, int family) {
   struct {
     struct nlmsghdr nh;
@@ -475,7 +493,8 @@ int nl_dump(int fd, uint16_t type, int family) {
     if (len < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
       log_error("netlink: dump recv %u failed: %s", type, strerror(errno));
-      return -1;
+      // ENOBUFS: the kernel abandoned the dump; a fresh dump can succeed (rtnetlink(7))
+      return errno == ENOBUFS ? 1 : -1;
     }
     h = (struct nlmsghdr *)buf;
     while (NLMSG_OK(h, len)) {
@@ -485,10 +504,10 @@ int nl_dump(int fd, uint16_t type, int family) {
         break;
       }
       if (h->nlmsg_type == NLMSG_ERROR) {
-        struct nlmsgerr *e = NLMSG_DATA(h);
-        if (e->error) {
-          log_error("netlink: dump %u error: %s", type, strerror(-e->error));
-          rc   = -1;
+        struct nlmsgerr *err = NLMSG_DATA(h);
+        if (err->error) {
+          log_error("netlink: dump %u error: %s", type, strerror(-err->error));
+          rc   = err->error == -ENOBUFS ? 1 : -1;
           done = 1;
           break;
         }
@@ -502,6 +521,17 @@ int nl_dump(int fd, uint16_t type, int family) {
   return rc;
 }
 
+// one dump, restarted on ENOBUFS; dumps of 300+ interfaces can outrun the
+// receive buffer on unprivileged sockets (SO_RCVBUFFORCE denied, rtnetlink(7))
+static int nl_dump_retry(int fd, uint16_t type, int family) {
+  for (int attempt = 0; attempt < 3; attempt++) {
+    int rc = nl_dump(fd, type, family);
+    if (rc != 1) return rc;
+    log_warn("netlink: dump %u ENOBUFS, restarting (%d)", type, attempt + 2);
+  }
+  return -1;
+}
+
 // VRF map first (route tables resolve against it), then links/addrs/neigh/routes
 int nl_resync(int fd) {
   int fails = 0;
@@ -509,13 +539,13 @@ int nl_resync(int fd) {
   nl_filter_reset();
   vrf_map_reset();
 
-  if (nl_dump(fd, RTM_GETLINK, AF_UNSPEC) != 0) fails++;
-  if (nl_dump(fd, RTM_GETADDR, AF_INET) != 0) fails++;
-  if (nl_dump(fd, RTM_GETADDR, AF_INET6) != 0) fails++;
-  if (nl_dump(fd, RTM_GETNEIGH, AF_INET) != 0) fails++;
-  if (nl_dump(fd, RTM_GETNEIGH, AF_INET6) != 0) fails++;
-  if (nl_dump(fd, RTM_GETROUTE, AF_INET) != 0) fails++;
-  if (nl_dump(fd, RTM_GETROUTE, AF_INET6) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETLINK, AF_UNSPEC) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETADDR, AF_INET) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETADDR, AF_INET6) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETNEIGH, AF_INET) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETNEIGH, AF_INET6) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETROUTE, AF_INET) != 0) fails++;
+  if (nl_dump_retry(fd, RTM_GETROUTE, AF_INET6) != 0) fails++;
 
   if (fails) {
     log_warn("netlink: resync finished with %d failures", fails);

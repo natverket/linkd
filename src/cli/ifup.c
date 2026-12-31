@@ -10,40 +10,38 @@
 #include "netlink/rtnl.h"
 #include "registry.h"
 
-#define IFUP_MAX 64
-
 static void usage(void) {
   fprintf(stderr, "usage: ifup [-a] <interface>...\n");
 }
 
+static int is_flag(const char *arg) {
+  return !strcmp(arg, "-a") || !strcmp(arg, "--all");
+}
+
 // ifup(8): daemon-first intent; admin-state toggle only as fallback
 static int main_ifup(int argc, const char **argv) {
-  const char *names[IFUP_MAX];
-  int         all = 0, n = 0, rc = 0, i;
+  int all = 0, rc = 0, names = 0, i;
 
   for (i = 1; i < argc; i++) {
-    if (!strcmp(argv[i], "-a") || !strcmp(argv[i], "--all"))
+    if (is_flag(argv[i]))
       all = 1;
     else if (argv[i][0] == '-' && argv[i][1] != '\0') {
       usage();
       return 1;
-    } else if (n < IFUP_MAX)
-      names[n++] = argv[i];
-    else {
-      fprintf(stderr, "ifup: too many interfaces\n");
-      return 1;
-    }
+    } else
+      names++;
   }
-  if (!all && n == 0) {
+  if (!all && names == 0) {
     usage();
     return 1;
   }
 
   if (linkd_reachable()) {
     if (all) rc |= linkd_call("iface.up", "{\"all\":true}");
-    for (i = 0; i < n; i++) {
+    for (i = 1; i < argc; i++) {
       char params[80];
-      snprintf(params, sizeof(params), "{\"iface\":\"%s\"}", names[i]);
+      if (is_flag(argv[i])) continue;
+      snprintf(params, sizeof(params), "{\"iface\":\"%s\"}", argv[i]);
       rc |= linkd_call("iface.up", params);
     }
     return rc;
@@ -54,9 +52,10 @@ static int main_ifup(int argc, const char **argv) {
     return 1;
   }
   fprintf(stderr, "ifup: linkd not reachable, setting admin state only\n");
-  for (i = 0; i < n; i++) {
-    if (rtnl_link_up(names[i]) != 0) {
-      fprintf(stderr, "ifup: %s: %s\n", names[i], strerror(errno));
+  for (i = 1; i < argc; i++) {
+    if (is_flag(argv[i])) continue;
+    if (rtnl_link_up(argv[i]) != 0) {
+      fprintf(stderr, "ifup: %s: %s\n", argv[i], strerror(errno));
       rc = 1;
     }
   }

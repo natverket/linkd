@@ -12,6 +12,7 @@
 
 #include "config.h"
 
+// bound = registered namespaces (code): linkd, interfaces
 #define CFG_MAX_NS 8
 
 struct cfg_ns {

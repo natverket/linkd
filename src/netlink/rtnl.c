@@ -661,6 +661,11 @@ static int bond_name_eq(const char *a, const char *b) {
   return *a == *b;
 }
 
+_Static_assert(
+  sizeof(bond_opts) / sizeof(bond_opts[0]) <= RTNL_BOND_MAX_OPTS,
+  "bond_opts wider than RTNL_BOND_MAX_OPTS"
+);
+
 static const struct bond_opt_def *bond_opt_lookup(const char *name) {
   for (size_t i = 0; i < sizeof(bond_opts) / sizeof(bond_opts[0]); i++) {
     if (bond_name_eq(bond_opts[i].name, name)) return &bond_opts[i];
@@ -739,6 +744,13 @@ int rtnl_bond_opt_set(struct rtnl_link_new *cfg, const char *name, const char *v
     return -2;
   }
 
+  // duplicate option: last value wins (ifupdown stanza semantics)
+  for (int i = 0; i < cfg->bond_n; i++) {
+    if (cfg->bond[i].attr == def->attr) {
+      cfg->bond[i].val = v;
+      return 0;
+    }
+  }
   cfg->bond[cfg->bond_n].attr = def->attr;
   cfg->bond[cfg->bond_n].size = def->size;
   cfg->bond[cfg->bond_n].val  = v;
@@ -1171,9 +1183,15 @@ static int addrs_on_msg(struct nlmsghdr *h, void *ud) {
     }
   }
   if (!info) return 0;
-  if (info->addr_n >= RTNL_MAX_ADDR) {
-    info->addr_truncated = 1;
-    return 0;
+  if (info->addr_n == info->addr_cap) {
+    int                    cap   = info->addr_cap ? info->addr_cap * 2 : 8;
+    struct rtnl_addr_info *grown = realloc(info->addrs, sizeof(*grown) * (size_t)cap);
+    if (!grown) {
+      ctx->failed = 1;
+      return -1;
+    }
+    info->addrs    = grown;
+    info->addr_cap = cap;
   }
 
   info->addrs[info->addr_n].family    = ifa->ifa_family;
@@ -1232,6 +1250,20 @@ static int dump_links_addrs(int want_index, struct links_ctx *ctx) {
   return rc;
 }
 
+static void links_ctx_free(struct links_ctx *ctx) {
+  for (int i = 0; i < ctx->n; i++) free(ctx->arr[i].addrs);
+  free(ctx->arr);
+  ctx->arr = NULL;
+  ctx->n = ctx->cap = 0;
+}
+
+void rtnl_link_info_release(struct rtnl_link_info *info) {
+  free(info->addrs);
+  info->addrs    = NULL;
+  info->addr_n   = 0;
+  info->addr_cap = 0;
+}
+
 int rtnl_link_query(const char *ifname, struct rtnl_link_info *out) {
   struct links_ctx ctx;
   unsigned         ifindex = if_nametoindex(ifname);
@@ -1239,8 +1271,13 @@ int rtnl_link_query(const char *ifname, struct rtnl_link_info *out) {
 
   if (!ifindex) return -1;
   rc = dump_links_addrs((int)ifindex, &ctx);
-  if (rc == 0 && ctx.n > 0) *out = ctx.arr[0];
-  free(ctx.arr);
+  if (rc == 0 && ctx.n > 0) {
+    *out             = ctx.arr[0];
+    ctx.arr[0].addrs = NULL; // ownership moves to out
+  } else {
+    memset(out, 0, sizeof(*out));
+  }
+  links_ctx_free(&ctx);
   return rc;
 }
 
@@ -1252,7 +1289,7 @@ int rtnl_links_query(int (*on_link)(const struct rtnl_link_info *info, void *ud)
   for (int i = 0; rc == 0 && i < ctx.n; i++) {
     if (on_link(&ctx.arr[i], ud) != 0) rc = -1;
   }
-  free(ctx.arr);
+  links_ctx_free(&ctx);
   return rc;
 }
 
@@ -1722,7 +1759,7 @@ static void rta_via_to_text(struct rtattr *rta, char *out, size_t len, int *fami
   *family = (int)fam;
 }
 
-static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
+static int route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
   struct rtmsg  *rtm = NLMSG_DATA(h);
   struct rtattr *tb[RTA_MAX + 1];
   int            len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*rtm)));
@@ -1732,7 +1769,7 @@ static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
   rec->metric = -1;
   rec->pref   = -1;
   rec->uid    = -1;
-  if (len < 0) return;
+  if (len < 0) return 0;
   parse_rtattr(tb, RTA_MAX, RTM_RTA(rtm), len);
 
   rec->family  = rtm->rtm_family;
@@ -1771,9 +1808,21 @@ static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
     struct rtnexthop *nhp  = RTA_DATA(tb[RTA_MULTIPATH]);
     int               nlen = (int)RTA_PAYLOAD(tb[RTA_MULTIPATH]);
 
-    while (nlen >= (int)sizeof(*nhp) && rec->nh_n < RTNL_MAX_NH) {
+    while (nlen >= (int)sizeof(*nhp)) {
       struct rtattr      *ntb[RTA_MAX + 1];
-      struct rtnl_nh_rec *out = &rec->nh[rec->nh_n];
+      struct rtnl_nh_rec *out;
+
+      if (rec->nh_n == rec->nh_cap) {
+        int                 cap   = rec->nh_cap ? rec->nh_cap * 2 : 4;
+        struct rtnl_nh_rec *grown = realloc(rec->nh, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+          log_error("rtnl: route nexthop alloc failed");
+          return -1;
+        }
+        rec->nh     = grown;
+        rec->nh_cap = cap;
+      }
+      out = &rec->nh[rec->nh_n];
 
       if (nhp->rtnh_len > nlen) break;
       parse_rtattr(ntb, RTA_MAX, RTNH_DATA(nhp), nhp->rtnh_len - (int)sizeof(*nhp));
@@ -1788,6 +1837,7 @@ static void route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
       nhp = RTNH_NEXT(nhp);
     }
   }
+  return 0;
 }
 
 struct route_walk {
@@ -1802,8 +1852,12 @@ static int route_walk_msg(struct nlmsghdr *h, void *ud) {
   int                   r;
 
   if (h->nlmsg_type != RTM_NEWROUTE) return 0;
-  route_rec_from_msg(h, &rec);
+  if (route_rec_from_msg(h, &rec) != 0) {
+    free(rec.nh);
+    return -1;
+  }
   r = w->cb(&rec, w->ud);
+  free(rec.nh);
   if (w->single) return r != 0 ? r : 1;
   return r;
 }

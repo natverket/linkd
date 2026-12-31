@@ -42,12 +42,15 @@ static const char *const usage[] = {
 #define STACK_SIGNAL   (8 * 1024)
 
 #define MIRROR_WAIT_MS 30000
-#define CONN_TASKS_MAX 64
-
+// conn slots: linked list of stable nodes (a task's udata points into its
+// node); count = concurrent control clients, no fixed cap; dead slots reused
 struct conn_slot {
-  sched_task_t *task;
-  int           fd;
+  sched_task_t     *task;
+  int               fd;
+  struct conn_slot *next;
 };
+
+static struct conn_slot *conns;
 
 static struct {
   int                   nl_fd;
@@ -60,7 +63,6 @@ static struct {
   sched_task_t         *control;
   sched_task_t         *dhcp;
   sched_task_t         *signal;
-  struct conn_slot      conns[CONN_TASKS_MAX];
 } dm;
 
 static FILE *log_file;
@@ -93,7 +95,7 @@ static void signal_handler(int sig) {
 }
 
 static void daemon_stop(void) {
-  int i;
+  struct conn_slot *slot, *next;
 
   dm.stop = 1;
   dhcp_stop_all();
@@ -102,11 +104,13 @@ static void daemon_stop(void) {
   sched_remove(dm.dhcp);
   sched_remove(dm.signal);
   dm.mirror = dm.control = dm.dhcp = dm.signal = NULL;
-  for (i = 0; i < CONN_TASKS_MAX; i++) {
-    sched_remove(dm.conns[i].task);
-    dm.conns[i].task = NULL;
-    dm.conns[i].fd   = -1;
+  for (slot = conns; slot; slot = next) {
+    next = slot->next;
+    sched_remove(slot->task);
+    if (slot->fd >= 0) close(slot->fd);
+    free(slot);
   }
+  conns = NULL;
 }
 
 static int ready_publish(const char *path) {
@@ -188,28 +192,34 @@ static void task_conn(void *udata) {
 }
 
 static void conn_spawn(int fd) {
+  struct conn_slot *slot;
   struct sched_opts opts;
-  sched_task_t     *t;
-  int               i;
+  sched_task_t     *new_task;
 
-  for (i = 0; i < CONN_TASKS_MAX; i++) {
-    if (!dm.conns[i].task) break;
+  for (slot = conns; slot; slot = slot->next) {
+    if (!slot->task) break;
   }
-  if (i == CONN_TASKS_MAX) {
-    log_warn("ctl: connection table full, dropping");
-    close(fd);
-    return;
+  if (!slot) {
+    slot = calloc(1, sizeof(*slot));
+    if (!slot) {
+      log_error("ctl: conn slot alloc failed, dropping");
+      close(fd);
+      return;
+    }
+    slot->fd   = -1;
+    slot->next = conns;
+    conns      = slot;
   }
   opts.stack_size = STACK_CONN;
-  opts.udata      = &dm.conns[i];
-  t               = sched_create(task_conn, &opts);
-  if (!t) {
+  opts.udata      = slot;
+  new_task        = sched_create(task_conn, &opts);
+  if (!new_task) {
     log_error("ctl: task spawn failed");
     close(fd);
     return;
   }
-  dm.conns[i].task = t;
-  dm.conns[i].fd   = fd;
+  slot->task = new_task;
+  slot->fd   = fd;
 }
 
 static void task_control(void *udata) {

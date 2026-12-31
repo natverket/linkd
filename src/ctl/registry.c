@@ -9,6 +9,7 @@
 
 #include "registry.h"
 
+// bound = registered method files (code), not user data
 #define CTL_MAX_METHODS 32
 
 static const struct ctl_method *m_tab[CTL_MAX_METHODS];

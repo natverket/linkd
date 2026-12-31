@@ -13,6 +13,14 @@
 static struct linkd_iface *ifaces      = NULL;
 static struct linkd_iface *ifaces_tail = NULL;
 
+static void hooks_free(struct iface_hook *head) {
+  for (struct iface_hook *hook = head, *next; hook; hook = next) {
+    next = hook->next;
+    free(hook->cmd);
+    free(hook);
+  }
+}
+
 // -1 sentinel where 0 is a valid value; set every sentinel here only
 static struct linkd_iface *iface_new(const char *name) {
   struct linkd_iface *ifc = calloc(1, sizeof(*ifc));
@@ -144,31 +152,15 @@ void ifaces_free_list(struct linkd_iface *list) {
     free(cur->broadcast);
     free(cur->hwaddress);
     free(cur->vlan_raw_device);
-    for (struct iface_hook *h = cur->pre_up, *hnext; h; h = hnext) {
-      hnext = h->next;
-      free(h->cmd);
-      free(h);
-    }
-    for (struct iface_hook *h = cur->post_up, *hnext; h; h = hnext) {
-      hnext = h->next;
-      free(h->cmd);
-      free(h);
-    }
-    for (struct iface_hook *h = cur->pre_down, *hnext; h; h = hnext) {
-      hnext = h->next;
-      free(h->cmd);
-      free(h);
-    }
-    for (struct iface_hook *h = cur->post_down, *hnext; h; h = hnext) {
-      hnext = h->next;
-      free(h->cmd);
-      free(h);
-    }
-    for (struct iface_option *o = cur->options, *onext2; o; o = onext2) {
-      onext2 = o->next;
-      free(o->name);
-      free(o->value);
-      free(o);
+    hooks_free(cur->pre_up);
+    hooks_free(cur->post_up);
+    hooks_free(cur->pre_down);
+    hooks_free(cur->post_down);
+    for (struct iface_option *opt = cur->options, *opt_next; opt; opt = opt_next) {
+      opt_next = opt->next;
+      free(opt->name);
+      free(opt->value);
+      free(opt);
     }
     free(cur->bridge_ports);
     free(cur->bridge_stp);
@@ -248,43 +240,43 @@ static char *join_args(const struct cnf_directive *sub) {
 
 // repeats accumulate, file order (interfaces(5)); takes ownership of cmd
 static int iface_add_hook(struct iface_hook **list, char *cmd) {
-  struct iface_hook *h = calloc(1, sizeof(*h));
-  if (!h) {
+  struct iface_hook *hook = calloc(1, sizeof(*hook));
+  if (!hook) {
     free(cmd);
     return -1;
   }
-  h->cmd = cmd;
+  hook->cmd = cmd;
   while (*list) list = &(*list)->next;
-  *list = h;
+  *list = hook;
   return 0;
 }
 
 // IF_<OPTION> bag; last value per name wins
 static void iface_add_option(struct linkd_iface *iface, const char *name, char *value) {
-  struct iface_option *o;
+  struct iface_option *opt;
 
-  for (o = iface->options; o; o = o->next) {
-    if (!strcasecmp(o->name, name)) {
-      free(o->value);
-      o->value = value;
+  for (opt = iface->options; opt; opt = opt->next) {
+    if (!strcasecmp(opt->name, name)) {
+      free(opt->value);
+      opt->value = value;
       return;
     }
   }
-  o = calloc(1, sizeof(*o));
-  if (!o) {
+  opt = calloc(1, sizeof(*opt));
+  if (!opt) {
     free(value);
     return;
   }
-  o->name  = strdup(name);
-  o->value = value;
-  if (!o->name) {
-    free(o->value);
-    free(o);
+  opt->name  = strdup(name);
+  opt->value = value;
+  if (!opt->name) {
+    free(opt->value);
+    free(opt);
     return;
   }
-  struct iface_option **pp = &iface->options;
-  while (*pp) pp = &(*pp)->next;
-  *pp = o;
+  struct iface_option **tail = &iface->options;
+  while (*tail) tail = &(*tail)->next;
+  *tail = opt;
 }
 
 // bond option name/value against the IFLA_BOND_* table in rtnl.c
@@ -295,17 +287,42 @@ static int bond_opt_check(const char *opt, const char *value, const char *direct
   return rc == 0 ? 0 : -1;
 }
 
+// bond option name equality: '-' and '_' interchangeable, as bond_name_eq
+static int bond_opt_name_eq(const char *name, const char *stored) {
+  for (; *name && *stored; name++, stored++) {
+    char ca = (*name == '-') ? '_' : *name;
+    char cb = (*stored == '-') ? '_' : *stored;
+    if (ca != cb) return 0;
+  }
+  return *name == *stored;
+}
+
 static void iface_add_bond_opt(struct linkd_iface *iface, const char *name, const char *value) {
-  struct iface_bond_opt *o = calloc(1, sizeof(*o));
-  o->name                  = strdup(name);
-  o->value                 = strdup(value);
-  if (!iface->bond_opts) {
-    iface->bond_opts = o;
+  struct iface_bond_opt *entry;
+
+  // repeated option: last value wins (ifupdown stanza semantics)
+  for (entry = iface->bond_opts; entry; entry = entry->next) {
+    if (bond_opt_name_eq(entry->name, name)) {
+      char *dup = strdup(value);
+      if (!dup) return;
+      free(entry->value);
+      entry->value = dup;
+      return;
+    }
+  }
+  entry = calloc(1, sizeof(*entry));
+  if (!entry) return;
+  entry->name  = strdup(name);
+  entry->value = strdup(value);
+  if (!entry->name || !entry->value) {
+    free(entry->name);
+    free(entry->value);
+    free(entry);
     return;
   }
-  struct iface_bond_opt *cur = iface->bond_opts;
-  while (cur->next) cur = cur->next;
-  cur->next = o;
+  struct iface_bond_opt **tail = &iface->bond_opts;
+  while (*tail) tail = &(*tail)->next;
+  *tail = entry;
 }
 
 // auto <if>...; allow-hotplug sets IFACE_HOTPLUG (ifup(8) classes)

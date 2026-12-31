@@ -20,64 +20,92 @@
 
 extern char **environ;
 
-#define HOOK_OWN_MAX 96
-#define HOOK_ENV_MAX (HOOK_OWN_MAX + 64)
-
-// own: malloc'd K=V strings (freed by hook_env_free); final: execve vector
-// (own + borrowed environ)
+// dynamic hook env vectors: own = malloc'd K=V strings (freed by
+// hook_env_free); final = execve vector (own + borrowed environ)
 struct hook_env {
-  char *own[HOOK_OWN_MAX];
-  int   n_own;
-  char *final[HOOK_ENV_MAX];
+  char **own;
+  size_t n_own;
+  size_t cap_own;
+  char **final;
 };
 
-static void hook_env_put(struct hook_env *e, const char *key, const char *val) {
+static int hook_env_own_push(struct hook_env *env, const char *key, const char *val) {
   char *buf;
 
-  if (e->n_own >= HOOK_OWN_MAX) return;
-  if (asprintf(&buf, "%s=%s", key, val) < 0) return;
-  e->own[e->n_own++] = buf;
+  if (asprintf(&buf, "%s=%s", key, val) < 0) return -1;
+  if (env->n_own == env->cap_own) {
+    size_t want  = env->cap_own ? env->cap_own * 2 : 32;
+    char **grown = realloc(env->own, want * sizeof(*grown));
+    if (!grown) {
+      free(buf);
+      return -1;
+    }
+    env->own     = grown;
+    env->cap_own = want;
+  }
+  env->own[env->n_own++] = buf;
+  return 0;
 }
 
-static int own_defines(struct hook_env *e, const char *key, size_t klen) {
-  for (int i = 0; i < e->n_own; i++) {
-    if (!strncmp(e->own[i], key, klen) && e->own[i][klen] == '=') return 1;
+static void hook_env_put(struct hook_env *env, const char *key, const char *val) {
+  if (hook_env_own_push(env, key, val) != 0) log_warn("configure: hook env allocation failed for %s", key);
+}
+
+static int own_defines(struct hook_env *env, const char *key, size_t klen) {
+  for (size_t i = 0; i < env->n_own; i++) {
+    if (!strncmp(env->own[i], key, klen) && env->own[i][klen] == '=') return 1;
   }
   return 0;
 }
 
-static void hook_env_finalize(struct hook_env *e) {
-  int n = 0;
+static void hook_env_finalize(struct hook_env *env) {
+  size_t envc = 0;
+  size_t want = env->n_own;
 
-  for (int i = 0; i < e->n_own && n < HOOK_ENV_MAX - 1; i++) e->final[n++] = e->own[i];
-  for (char **p = environ; *p && n < HOOK_ENV_MAX - 1; p++) {
-    char *eq = strchr(*p, '=');
-    if (!eq) continue;
-    if (own_defines(e, *p, (size_t)(eq - *p))) continue;
-    e->final[n++] = *p;
+  for (char **entry = environ; *entry; entry++) {
+    if (strchr(*entry, '=')) want++;
   }
-  e->final[n] = NULL;
+  free(env->final);
+  env->final = calloc(want + 1, sizeof(*env->final));
+  if (!env->final) {
+    log_warn("configure: hook env vector alloc failed");
+    return;
+  }
+  for (size_t i = 0; i < env->n_own; i++) env->final[envc++] = env->own[i];
+  for (char **entry = environ; *entry; entry++) {
+    char *eq = strchr(*entry, '=');
+    if (!eq) continue;
+    size_t klen = (size_t)(eq - *entry);
+    if (own_defines(env, *entry, klen)) continue;
+    env->final[envc++] = *entry;
+  }
+  env->final[envc] = NULL;
 }
 
-static void hook_env_free(struct hook_env *e) {
-  for (int i = 0; i < e->n_own; i++) free(e->own[i]);
-  e->n_own = 0;
+static void hook_env_free(struct hook_env *env) {
+  for (size_t i = 0; i < env->n_own; i++) free(env->own[i]);
+  free(env->own);
+  free(env->final);
+  env->own     = NULL;
+  env->final   = NULL;
+  env->n_own   = 0;
+  env->cap_own = 0;
 }
 
 // option name -> IF_<OPTION>: upper, '-' -> '_', other non-alnum dropped (interfaces(5))
 static void opt_var_name(const char *src, char *out, size_t len) {
-  size_t o = 0;
-  for (const char *p = src; *p && o + 1 < len; p++) {
-    char c = *p;
-    if (c == '-') c = '_';
-    if (!isalnum((unsigned char)c) && c != '_') continue;
-    out[o++] = (char)toupper((unsigned char)c);
+  size_t pos = 0;
+  for (const char *walk = src; *walk && pos + 1 < len; walk++) {
+    char ch = *walk;
+    if (ch == '-') ch = '_';
+    if (!isalnum((unsigned char)ch) && ch != '_') continue;
+    out[pos++] = (char)toupper((unsigned char)ch);
   }
-  out[o] = '\0';
+  out[pos] = '\0';
 }
 
 // upstream static exports IF_ADDRESS unprefixed + IF_NETMASK/IF_BROADCAST from CIDR len (interfaces(5))
-static void derive_v4_env(struct hook_env *e, const char *addr_cidr, int have_netmask, int have_broadcast) {
+static void derive_v4_env(struct hook_env *env, const char *addr_cidr, int have_netmask, int have_broadcast) {
   unsigned a0, a1, a2, a3;
   int      len;
   char     buf[64];
@@ -88,17 +116,25 @@ static void derive_v4_env(struct hook_env *e, const char *addr_cidr, int have_ne
   uint32_t mask = len == 0 ? 0 : (0xFFFFFFFFu << (32 - len));
   if (!have_netmask) {
     snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (mask >> 24) & 255, (mask >> 16) & 255, (mask >> 8) & 255, mask & 255);
-    hook_env_put(e, "IF_NETMASK", buf);
+    hook_env_put(env, "IF_NETMASK", buf);
   }
   if (!have_broadcast) {
-    uint32_t b = raw | ~mask;
-    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (b >> 24) & 255, (b >> 16) & 255, (b >> 8) & 255, b & 255);
-    hook_env_put(e, "IF_BROADCAST", buf);
+    uint32_t bcast = raw | ~mask;
+    snprintf(
+      buf,
+      sizeof(buf),
+      "%u.%u.%u.%u",
+      (bcast >> 24) & 255,
+      (bcast >> 16) & 255,
+      (bcast >> 8) & 255,
+      bcast & 255
+    );
+    hook_env_put(env, "IF_BROADCAST", buf);
   }
 }
 
 static void hook_env_build(
-  struct hook_env          *e,
+  struct hook_env          *env,
   const struct linkd_iface *iface,
   const char               *ifname,
   const char               *phase,
@@ -108,38 +144,38 @@ static void hook_env_build(
   char stripped[128];
   int  have_netmask = 0, have_broadcast = 0;
 
-  e->n_own = 0;
-  hook_env_put(e, "IFACE", ifname);
-  hook_env_put(e, "LOGICAL", iface->name);
-  hook_env_put(e, "ADDRIFACE", ifname);
-  hook_env_put(e, "ADDRFAM", iface->family ? iface->family : "");
-  hook_env_put(e, "METHOD", iface->method ? iface->method : "static");
-  hook_env_put(e, "MODE", mode);
-  hook_env_put(e, "PHASE", phase);
-  hook_env_put(e, "VERBOSITY", "0");
-  for (const struct iface_option *o = iface->options; o; o = o->next) {
-    if (!strcasecmp(o->name, "netmask"))
+  memset(env, 0, sizeof(*env));
+  hook_env_put(env, "IFACE", ifname);
+  hook_env_put(env, "LOGICAL", iface->name);
+  hook_env_put(env, "ADDRIFACE", ifname);
+  hook_env_put(env, "ADDRFAM", iface->family ? iface->family : "");
+  hook_env_put(env, "METHOD", iface->method ? iface->method : "static");
+  hook_env_put(env, "MODE", mode);
+  hook_env_put(env, "PHASE", phase);
+  hook_env_put(env, "VERBOSITY", "0");
+  for (const struct iface_option *opt = iface->options; opt; opt = opt->next) {
+    if (!strcasecmp(opt->name, "netmask"))
       have_netmask = 1;
-    else if (!strcasecmp(o->name, "broadcast"))
+    else if (!strcasecmp(opt->name, "broadcast"))
       have_broadcast = 1;
   }
-  for (const struct iface_option *o = iface->options; o; o = o->next) {
-    if (!strcasecmp(o->name, "address")) {
-      size_t l = strcspn(o->value, "/");
-      if (l >= sizeof(stripped)) l = sizeof(stripped) - 1;
-      memcpy(stripped, o->value, l);
-      stripped[l] = '\0';
-      hook_env_put(e, "IF_ADDRESS", stripped);
-      derive_v4_env(e, o->value, have_netmask, have_broadcast);
+  for (const struct iface_option *opt = iface->options; opt; opt = opt->next) {
+    if (!strcasecmp(opt->name, "address")) {
+      size_t cut = strcspn(opt->value, "/");
+      if (cut >= sizeof(stripped)) cut = sizeof(stripped) - 1;
+      memcpy(stripped, opt->value, cut);
+      stripped[cut] = '\0';
+      hook_env_put(env, "IF_ADDRESS", stripped);
+      derive_v4_env(env, opt->value, have_netmask, have_broadcast);
       continue;
     }
-    opt_var_name(o->name, var + 3, sizeof(var) - 3);
+    opt_var_name(opt->name, var + 3, sizeof(var) - 3);
     memcpy(var, "IF_", 3);
-    hook_env_put(e, var, o->value ? o->value : "");
+    hook_env_put(env, var, opt->value ? opt->value : "");
   }
 }
 
-static int run_hook(char *cmd, struct hook_env *e) {
+static int run_hook(char *cmd, struct hook_env *env) {
   pid_t pid;
   int   status;
 
@@ -154,7 +190,7 @@ static int run_hook(char *cmd, struct hook_env *e) {
     char  flag[] = "-c";
     char *argv[] = {sh, flag, cmd, NULL};
     signal(SIGPIPE, SIG_DFL);
-    execve("/bin/sh", argv, e->final);
+    execve("/bin/sh", argv, env->final);
     _exit(127);
   }
   while (waitpid(pid, &status, 0) < 0) {
@@ -177,20 +213,20 @@ static int run_phase(
   const char               *phase,
   const char               *mode
 ) {
-  struct hook_env e;
+  struct hook_env env;
   int             rc = 0;
 
   if (!list) return 0;
-  e.n_own = 0;
-  hook_env_build(&e, iface, ifname, phase, mode);
-  hook_env_finalize(&e);
+  memset(&env, 0, sizeof(env));
+  hook_env_build(&env, iface, ifname, phase, mode);
+  hook_env_finalize(&env);
   for (; list; list = list->next) {
-    if (run_hook(list->cmd, &e) != 0) {
+    if (run_hook(list->cmd, &env) != 0) {
       rc = -1;
       break;
     }
   }
-  hook_env_free(&e);
+  hook_env_free(&env);
   return rc;
 }
 
@@ -250,92 +286,91 @@ struct applied_ent {
 static struct applied_ent *applied;
 
 static struct applied_ent *applied_find(const char *name) {
-  for (struct applied_ent *a = applied; a; a = a->next) {
-    if (!strcmp(a->name, name)) return a;
+  for (struct applied_ent *ent = applied; ent; ent = ent->next) {
+    if (!strcmp(ent->name, name)) return ent;
   }
   return NULL;
 }
 
-// insert as APPLIED; NULL on OOM, loudly
+// insert; NULL on OOM, logged by applied_add
 static struct applied_ent *applied_add(const char *name, enum applied_state state) {
   struct applied_ent **tail = &applied;
-  struct applied_ent  *a    = calloc(1, sizeof(*a));
+  struct applied_ent  *ent  = calloc(1, sizeof(*ent));
 
-  if (!a) {
+  if (!ent) {
     log_error("configure: applied list alloc failed for %s", name);
     return NULL;
   }
-  snprintf(a->name, sizeof(a->name), "%s", name);
-  a->state = state;
+  snprintf(ent->name, sizeof(ent->name), "%s", name);
+  ent->state = state;
   while (*tail) tail = &(*tail)->next;
-  *tail = a;
-  return a;
+  *tail = ent;
+  return ent;
 }
 
 static void applied_unlink(struct applied_ent *victim) {
-  struct applied_ent **pp = &applied;
+  struct applied_ent **link = &applied;
 
-  while (*pp) {
-    if (*pp == victim) {
-      *pp = victim->next;
+  while (*link) {
+    if (*link == victim) {
+      *link = victim->next;
       free(victim);
       return;
     }
-    pp = &(*pp)->next;
+    link = &(*link)->next;
   }
 }
 
 int iface_is_applied(const char *ifname) {
-  struct applied_ent *a = applied_find(ifname);
+  struct applied_ent *ent = applied_find(ifname);
 
-  return a && a->state == ST_APPLIED;
+  return ent && ent->state == ST_APPLIED;
 }
 
 void iface_applied_set(const char *ifname) {
-  struct applied_ent *a = applied_find(ifname);
+  struct applied_ent *ent = applied_find(ifname);
 
-  if (a)
-    a->state = ST_APPLIED;
+  if (ent)
+    ent->state = ST_APPLIED;
   else
     (void)applied_add(ifname, ST_APPLIED);
 }
 
 void iface_applied_clear(const char *ifname) {
-  struct applied_ent *a = applied_find(ifname);
+  struct applied_ent *ent = applied_find(ifname);
 
-  if (a) applied_unlink(a);
+  if (ent) applied_unlink(ent);
 }
 
 // mark of an issued teardown; its self-caused down event consumes the mark
 void iface_teardown_mark(const char *ifname) {
-  struct applied_ent *a = applied_find(ifname);
+  struct applied_ent *ent = applied_find(ifname);
 
-  if (a)
-    a->state = ST_TORNDOWN;
+  if (ent)
+    ent->state = ST_TORNDOWN;
   else
     (void)applied_add(ifname, ST_TORNDOWN);
 }
 
 int iface_consume_teardown(const char *ifname) {
-  struct applied_ent *a = applied_find(ifname);
+  struct applied_ent *ent = applied_find(ifname);
 
-  if (a && a->state == ST_TORNDOWN) {
-    applied_unlink(a);
+  if (ent && ent->state == ST_TORNDOWN) {
+    applied_unlink(ent);
     return 1;
   }
   return 0;
 }
 
-// ifdown -a: tear down every applied iface in insertion order. next is saved
-// because teardown may unlink nodes; a marked node flips to TORNDOWN and is
-// skipped by the state test rather than revisited.
+// ifdown -a: tear down every applied iface in insertion order; next is saved
+// because iface_teardown marks (not unlinks) the node mid-iteration
 void iface_down_all(void) {
-  struct applied_ent *a = applied;
+  struct applied_ent *ent = applied;
 
-  while (a) {
-    struct applied_ent *next = a->next;
-    if (a->state == ST_APPLIED) iface_teardown(a->name);
-    a = next;
+  while (ent) {
+    struct applied_ent *next = ent->next;
+    if (ent->state == ST_APPLIED) iface_teardown(ent->name);
+    ent = next;
   }
 }
 

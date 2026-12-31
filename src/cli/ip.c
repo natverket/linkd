@@ -98,12 +98,27 @@ struct addr_list {
   int                   n, cap;
 };
 
-static int cb_link(const struct rtnl_link_info *i, void *ud) {
-  struct link_list      *l = ud;
-  struct rtnl_link_info *d = push_rec((void **)&l->arr, &l->n, &l->cap, sizeof(*d));
-  if (!d) return -1;
-  *d = *i;
+static int cb_link(const struct rtnl_link_info *link, void *ud) {
+  struct link_list      *lst = ud;
+  struct rtnl_link_info *dst = push_rec((void **)&lst->arr, &lst->n, &lst->cap, sizeof(*dst));
+  if (!dst) return -1;
+  *dst          = *link;
+  dst->addrs    = NULL;
+  dst->addr_cap = 0;
+  if (link->addr_n > 0) {
+    dst->addrs = malloc(sizeof(*dst->addrs) * (size_t)link->addr_n);
+    if (!dst->addrs) return -1;
+    memcpy(dst->addrs, link->addrs, sizeof(*dst->addrs) * (size_t)link->addr_n);
+    dst->addr_cap = link->addr_n;
+  }
   return 0;
+}
+
+static void link_list_free(struct link_list *lst) {
+  for (int i = 0; i < lst->n; i++) free(lst->arr[i].addrs);
+  free(lst->arr);
+  lst->arr = NULL;
+  lst->n = lst->cap = 0;
 }
 
 static int cb_addr(const struct rtnl_addr_rec *r, void *ud) {
@@ -503,14 +518,14 @@ static int ip_link_show(int argc, const char **argv) {
   }
   if (rtnl_links_query(cb_link, &all) != 0) {
     rc = fail_op("link show");
-    free(all.arr);
+    link_list_free(&all);
     return rc;
   }
   for (int i = 0; i < all.n; i++) {
     if (want && all.arr[i].index != (int)want) continue;
     print_link_full(&all.arr[i], &all);
   }
-  free(all.arr);
+  link_list_free(&all);
   return rc;
 }
 
@@ -923,7 +938,7 @@ static int ip_addr_show(int argc, const char **argv) {
     }
   }
 out:
-  free(links.arr);
+  link_list_free(&links);
   free(addrs.arr);
   return rc;
 }

@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -14,13 +13,13 @@
 #include "cli/client.h"
 #include "ctl.h"
 
-#define CLIENT_ID        1
-#define CLIENT_TIMEOUT_S 10
-#define CLIENT_READ_MAX  (64 * 1024)
+#define CLIENT_ID       1
+#define CLIENT_READ_MAX (64 * 1024)
 
+// no recv timeout: a long hook sequence (hundreds of stanzas) legitimately
+// outruns any fixed bound; a dead daemon closes the socket instead
 static int connect_daemon(void) {
   struct sockaddr_un addr;
-  struct timeval     tv = {.tv_sec = CLIENT_TIMEOUT_S, .tv_usec = 0};
   int                fd;
 
   fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -38,8 +37,6 @@ static int connect_daemon(void) {
     close(fd);
     return -1;
   }
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
   return fd;
 }
 

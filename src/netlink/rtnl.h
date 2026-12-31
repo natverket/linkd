@@ -9,7 +9,6 @@
 // All return 0 on failure-free completion, -1 on error (and log via rxi/log);
 // kernel NAKs leave errno set to the kernel error.
 
-#define RTNL_MAX_ADDR     32
 #define RTNL_MADDR_MAXLEN 18 // multicast address record payload (mac or ipv6)
 
 struct rtnl_addr_info {
@@ -19,25 +18,27 @@ struct rtnl_addr_info {
 };
 
 struct rtnl_link_info {
-  char                  name[IF_NAMESIZE];
-  int                   index;
-  unsigned int          flags; // IFF_*
-  int                   mtu;
-  char                  hwaddr[64];    // "aa:bb:cc:dd:ee:ff", empty if none
-  int                   type;          // ifi_type, ARPHRD_*
-  unsigned int          txq_len;       // IFLA_TXQLEN
-  unsigned int          group;         // IFLA_GROUP
-  unsigned int          master_if;     // IFLA_MASTER ifindex, 0 = none
-  unsigned int          link_if;       // IFLA_LINK ifindex (veth peer, parent), 0 = none
-  int                   link_present;  // IFLA_LINK attribute present (value may be 0)
-  int                   operstate;     // IFLA_OPERSTATE, -1 if absent
-  int                   linkmode;      // IFLA_LINKMODE, -1 if absent
-  char                  qdisc[16];     // IFLA_QDISC
-  char                  broadcast[64]; // IFLA_BROADCAST text form
-  struct rtnl_addr_info addrs[RTNL_MAX_ADDR];
-  int                   addr_n;
-  int                   addr_truncated;
+  char                   name[IF_NAMESIZE];
+  int                    index;
+  unsigned int           flags; // IFF_*
+  int                    mtu;
+  char                   hwaddr[64];    // "aa:bb:cc:dd:ee:ff", empty if none
+  int                    type;          // ifi_type, ARPHRD_*
+  unsigned int           txq_len;       // IFLA_TXQLEN
+  unsigned int           group;         // IFLA_GROUP
+  unsigned int           master_if;     // IFLA_MASTER ifindex, 0 = none
+  unsigned int           link_if;       // IFLA_LINK ifindex (veth peer, parent), 0 = none
+  int                    link_present;  // IFLA_LINK attribute present (value may be 0)
+  int                    operstate;     // IFLA_OPERSTATE, -1 if absent
+  int                    linkmode;      // IFLA_LINKMODE, -1 if absent
+  char                   qdisc[16];     // IFLA_QDISC
+  char                   broadcast[64]; // IFLA_BROADCAST text form
+  struct rtnl_addr_info *addrs;         // owned per record; rtnl_link_info_release frees
+  int                    addr_n;
+  int                    addr_cap;
 };
+
+void rtnl_link_info_release(struct rtnl_link_info *info);
 
 int rtnl_link_up(const char *ifname);
 int rtnl_link_down(const char *ifname);
@@ -101,7 +102,7 @@ int rtnl_addr_dump(int family, int (*on_addr)(const struct rtnl_addr_rec *, void
 // deletes every address on ifname; returns count, -1 on error
 int rtnl_addr_flush(const char *ifname);
 
-#define RTNL_MAX_NH 24
+#define RTNL_MAX_NH 24 // ip route add nexthop count limit; excess is a usage error
 
 struct rtnl_nh_rec {
   char         gateway[64];
@@ -112,26 +113,27 @@ struct rtnl_nh_rec {
 };
 
 struct rtnl_route_rec {
-  int                family;
-  int                type;  // RTN_*
-  int                proto; // RTPROT_*
-  int                scope; // RT_SCOPE_*
-  unsigned int       table;
-  int                dst_len;
-  int                src_len;
-  int                metric;    // RTA_PRIORITY, -1 if absent
-  int                pref;      // RTA_PREF, -1 if absent
-  unsigned int       flags;     // rtm_flags (RTF_*/RTM_F_*)
-  int                uid;       // RTA_UID, -1 if absent
-  int                has_cache; // RTA_CACHEINFO present
-  char               dst[64];   // empty = default (no RTA_DST)
-  char               from[64];  // RTA_SRC text, empty if absent
-  char               gateway[64];
-  int                gw_family; // gateway family when it came from RTA_VIA; 0 for RTA_GATEWAY
-  char               prefsrc[64];
-  unsigned int       oif;
-  int                nh_n;
-  struct rtnl_nh_rec nh[RTNL_MAX_NH];
+  int                 family;
+  int                 type;  // RTN_*
+  int                 proto; // RTPROT_*
+  int                 scope; // RT_SCOPE_*
+  unsigned int        table;
+  int                 dst_len;
+  int                 src_len;
+  int                 metric;    // RTA_PRIORITY, -1 if absent
+  int                 pref;      // RTA_PREF, -1 if absent
+  unsigned int        flags;     // rtm_flags (RTF_*/RTM_F_*)
+  int                 uid;       // RTA_UID, -1 if absent
+  int                 has_cache; // RTA_CACHEINFO present
+  char                dst[64];   // empty = default (no RTA_DST)
+  char                from[64];  // RTA_SRC text, empty if absent
+  char                gateway[64];
+  int                 gw_family; // gateway family when it came from RTA_VIA; 0 for RTA_GATEWAY
+  char                prefsrc[64];
+  unsigned int        oif;
+  int                 nh_n;
+  int                 nh_cap;
+  struct rtnl_nh_rec *nh; // dump-side nexthops, grown per record; freed after the callback
 };
 
 // table 0 = RT_TABLE_UNSPEC (all)
@@ -187,7 +189,8 @@ int rtnl_neigh_modify(int cmd, int flags, const char *dev, const char *dst, cons
 // --- device creation: one newlink-with-kind-info builder for `ip link add`
 // and the daemon's configure; strict acks (EEXIST surfaces) ---
 
-#define RTNL_BOND_MAX_OPTS 24
+// width of the kernel bond attribute table (bond_opts[] in rtnl.c, asserted)
+#define RTNL_BOND_MAX_OPTS 29
 
 struct rtnl_bond_opt {
   int      attr; // IFLA_BOND_*

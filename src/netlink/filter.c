@@ -1,51 +1,65 @@
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 
 #include <linux/rtnetlink.h>
 
+#include "rxi/log.h"
+
 #include "filter.h"
 
-#define FILTER_MAX_TRACKED  64
-#define FILTER_MAX_EXCLUDED 16
+// tracked/excluded tables: count = VRF tables, grown on demand, no fixed cap
+static uint32_t *tracked;
+static size_t    tracked_n;
+static size_t    tracked_cap;
+static uint32_t *excluded;
+static size_t    excluded_n;
+static size_t    excluded_cap;
 
-static uint32_t tracked[FILTER_MAX_TRACKED];
-static int      tracked_count = 0;
-static uint32_t excluded[FILTER_MAX_EXCLUDED];
-static int      excluded_count = 0;
+static int u32_push(uint32_t **arr, size_t *n, size_t *cap, uint32_t val) {
+  if (*n == *cap) {
+    size_t    want  = *cap ? *cap * 2 : 16;
+    uint32_t *grown = realloc(*arr, want * sizeof(*grown));
+    if (!grown) return -1;
+    *arr = grown;
+    *cap = want;
+  }
+  (*arr)[(*n)++] = val;
+  return 0;
+}
 
-static int find_u32(const uint32_t *arr, int n, uint32_t v) {
-  int i;
-  for (i = 0; i < n; i++) {
-    if (arr[i] == v) return i;
+static long find_u32(const uint32_t *arr, size_t n, uint32_t val) {
+  for (size_t i = 0; i < n; i++) {
+    if (arr[i] == val) return (long)i;
   }
   return -1;
 }
 
 void nl_filter_reset(void) {
-  tracked_count            = 0;
-  excluded_count           = 0;
-  tracked[tracked_count++] = RT_TABLE_MAIN;
+  tracked_n  = 0;
+  excluded_n = 0;
+  u32_push(&tracked, &tracked_n, &tracked_cap, RT_TABLE_MAIN);
 }
 
 void nl_filter_track(uint32_t table) {
   if (table == RT_TABLE_LOCAL) return;
-  if (find_u32(tracked, tracked_count, table) >= 0) return;
-  if (tracked_count >= FILTER_MAX_TRACKED) return;
-  tracked[tracked_count++] = table;
+  if (find_u32(tracked, tracked_n, table) >= 0) return;
+  if (u32_push(&tracked, &tracked_n, &tracked_cap, table) != 0)
+    log_warn("filter: tracked table alloc failed for %u", table);
 }
 
 void nl_filter_untrack(uint32_t table) {
-  int idx;
+  long idx;
   if (table == RT_TABLE_MAIN) return;
-  idx = find_u32(tracked, tracked_count, table);
+  idx = find_u32(tracked, tracked_n, table);
   if (idx < 0) return;
-  tracked[idx] = tracked[--tracked_count];
+  tracked[idx] = tracked[--tracked_n];
 }
 
 void nl_filter_exclude(uint32_t table) {
-  if (find_u32(excluded, excluded_count, table) >= 0) return;
-  if (excluded_count >= FILTER_MAX_EXCLUDED) return;
-  excluded[excluded_count++] = table;
+  if (find_u32(excluded, excluded_n, table) >= 0) return;
+  if (u32_push(&excluded, &excluded_n, &excluded_cap, table) != 0)
+    log_warn("filter: excluded table alloc failed for %u", table);
 }
 
 bool nl_filter_mgmt_name(const char *ifname) {
@@ -57,8 +71,8 @@ bool nl_filter_mgmt_name(const char *ifname) {
 
 bool nl_table_allowed(uint32_t table) {
   if (table == RT_TABLE_LOCAL) return false;
-  if (find_u32(excluded, excluded_count, table) >= 0) return false;
-  return find_u32(tracked, tracked_count, table) >= 0;
+  if (find_u32(excluded, excluded_n, table) >= 0) return false;
+  return find_u32(tracked, tracked_n, table) >= 0;
 }
 
 bool nl_route_allowed(int family, uint8_t type, uint8_t scope, uint32_t table) {

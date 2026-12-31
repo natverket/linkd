@@ -49,7 +49,6 @@ static void print_info(const struct rtnl_link_info *i) {
   printf("  mtu %d\n", i->mtu);
   if (i->hwaddr[0]) printf("  hwaddr %s\n", i->hwaddr);
   for (int a = 0; a < i->addr_n; a++) printf("  address %s/%d\n", i->addrs[a].text, i->addrs[a].prefixlen);
-  if (i->addr_truncated) printf("  addresses-truncated yes\n");
 }
 
 static int print_all(const struct rtnl_link_info *i, void *ud) {
@@ -100,6 +99,7 @@ static int main_ifquery(int argc, const char **argv) {
     return 1;
   }
   print_info(&info);
+  rtnl_link_info_release(&info);
   return 0;
 }
 
