@@ -41,10 +41,19 @@ assert_file_contains() {
 ensure_built() {
   # ensure_built <repo-root>
   _root=$1
-  _bd="${_root}/build/${LINKD_TARGET:-linux-glibc-amd64}"
+  _t="${LINKD_TARGET:-}"
+  if [ -z "${_t}" ]; then
+    # host arch: a native-cc build under a foreign target name is a silent
+    # stale-tree trap (arm64 host picked up pre-change amd64-named objects)
+    case "$(uname -m)" in
+      aarch64) _t=linux-glibc-arm64 ;;
+      *)       _t=linux-glibc-amd64 ;;
+    esac
+  fi
+  _bd="${_root}/build/${_t}"
   if [ ! -x "${_bd}/linkd" ]; then
     echo "building linkd" >&2
-    make -C "${_root}" -j"$(nproc)" >/dev/null
+    make -C "${_root}" TARGET="${_t}" -j"$(nproc)" >/dev/null
   fi
   [ -x "${_bd}/linkd" ] || { echo "FAIL: linkd did not build" >&2; return 1; }
   printf '%s\n' "${_bd}"
