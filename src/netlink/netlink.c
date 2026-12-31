@@ -210,6 +210,8 @@ int nl_apply_configured(void) {
 
   for (cur = ifaces_list(); cur; cur = cur->next) {
     if (!cur->auto_flag) continue;
+    // applied stanzas are settled; ifreload acts on the changed set (ifreload(8))
+    if (iface_is_applied(cur->name)) continue;
     iface_configure(cur->name);
   }
   return 0;
@@ -263,6 +265,7 @@ static int handle_link(struct nlmsghdr *nh) {
       log_info("netlink: vrf %s removed", ifname);
     }
     link_seen_drop(ifname);
+    iface_applied_clear(ifname);
     return 0;
   }
 
@@ -287,9 +290,10 @@ static int handle_link(struct nlmsghdr *nh) {
 
   // dump replies: state only; procedures run on events
   if (nh->nlmsg_flags & NLM_F_MULTI) return 0;
-  if (up && prev != 1)
-    iface_configure(ifname);
-  else if (!up && prev == 1)
+  if (up && prev != 1) {
+    // applied: the procedure's own up event, not an operator's
+    if (!iface_is_applied(ifname)) iface_configure(ifname);
+  } else if (!up && prev == 1)
     iface_teardown(ifname);
   else if (!up && prev == -1) {
     struct linkd_iface *cfg = ifaces_find(ifname);

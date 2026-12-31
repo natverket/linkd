@@ -234,11 +234,53 @@ static void iface_del_created(const char *ifname) {
   if (rtnl_link_del(ifname) != 0) log_error("configure: delete %s failed: %s", ifname, strerror(errno));
 }
 
-void iface_configure(const char *ifname) {
-  struct linkd_iface *iface = ifaces_find(ifname);
-  if (!iface) return;
+// procedure state: set once addressing applied; gates re-runs on self-caused
+// up events; cleared by teardown, pre-up failure, device loss
+#define APPLIED_MAX 64
+static struct {
+  char name[IF_NAMESIZE];
+  int  applied;
+} applied[APPLIED_MAX];
 
-  if (run_phase(iface->pre_up, iface, ifname, "pre-up", "start") != 0) return;
+static int *applied_slot(const char *name, int create) {
+  for (int i = 0; i < APPLIED_MAX; i++) {
+    if (applied[i].applied && !strcmp(applied[i].name, name)) return &applied[i].applied;
+  }
+  if (!create) return NULL;
+  for (int i = 0; i < APPLIED_MAX; i++) {
+    if (!applied[i].applied) {
+      snprintf(applied[i].name, sizeof(applied[i].name), "%s", name);
+      applied[i].applied = 1;
+      return &applied[i].applied;
+    }
+  }
+  return NULL;
+}
+
+int iface_is_applied(const char *ifname) {
+  int *p = applied_slot(ifname, 0);
+  return p ? *p : 0;
+}
+
+void iface_applied_set(const char *ifname) {
+  (void)applied_slot(ifname, 1);
+}
+
+void iface_applied_clear(const char *ifname) {
+  int *p = applied_slot(ifname, 0);
+  if (p) *p = 0;
+}
+
+int iface_configure(const char *ifname) {
+  struct linkd_iface *iface = ifaces_find(ifname);
+  if (!iface) return 0;
+
+  // interfaces(5) pre-up: failure aborts, no bring-up, not configured
+  if (run_phase(iface->pre_up, iface, ifname, "pre-up", "start") != 0) {
+    rtnl_link_down(ifname);
+    iface_applied_clear(ifname);
+    return 1;
+  }
 
   if (iface->vlan_id >= 0) {
     const char *raw = iface->vlan_raw_device;
@@ -274,7 +316,7 @@ void iface_configure(const char *ifname) {
       log_info("configure: %s dummy", ifname);
       if (rtnl_link_add(&cfg) != 0) {
         log_error("configure: %s dummy create failed: %s", ifname, strerror(errno));
-        return;
+        return 1;
       }
     }
   }
@@ -284,16 +326,16 @@ void iface_configure(const char *ifname) {
     memset(&cfg, 0, sizeof(cfg));
     cfg.name = ifname;
     cfg.kind = "bond";
-    if (bond_opts_into(&cfg, iface) != 0) return;
+    if (bond_opts_into(&cfg, iface) != 0) return 1;
     if (!if_nametoindex(ifname)) {
       log_info("configure: %s bond", ifname);
       if (rtnl_link_add(&cfg) != 0) {
         log_error("configure: %s bond create failed: %s", ifname, strerror(errno));
-        return;
+        return 1;
       }
     } else if (cfg.bond_n > 0 && rtnl_bond_opts_set(ifname, &cfg) != 0) {
       log_error("configure: %s bond options failed: %s", ifname, strerror(errno));
-      return;
+      return 1;
     }
     if (iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, ifname);
   }
@@ -314,7 +356,7 @@ void iface_configure(const char *ifname) {
       log_info("configure: %s vxlan id %d", ifname, iface->vxlan_id);
       if (rtnl_link_add(&cfg) != 0) {
         log_error("configure: %s vxlan create failed: %s", ifname, strerror(errno));
-        return;
+        return 1;
       }
     }
   }
@@ -354,7 +396,7 @@ void iface_configure(const char *ifname) {
   if (iface->bond_master) {
     if (rtnl_link_set_master(ifname, iface->bond_master) != 0) {
       log_error("configure: %s enslave to %s failed: %s", ifname, iface->bond_master, strerror(errno));
-      return;
+      return 1;
     }
   }
 
@@ -376,28 +418,34 @@ void iface_configure(const char *ifname) {
   }
   if (iface->mtu) rtnl_link_set_mtu(ifname, iface->mtu);
   if (iface->hwaddress) rtnl_link_set_hwaddr(ifname, iface->hwaddress);
-  run_phase(iface->post_up, iface, ifname, "post-up", "start");
+  // post-up failure keeps the kernel state (interfaces(5)); applied marks the
+  // settled procedure against self-caused up events
+  iface_applied_set(ifname);
+  if (run_phase(iface->post_up, iface, ifname, "post-up", "start") != 0) return 2;
+  return 0;
 }
 
 // kernel flushes addrs/routes on link-down; a master delete releases members
 // explicit kind directive: device deleted (ifupdown2 addon _down, bridge-utils
 // delbr, vlan if-post-down hook). Name match, addressing-only: down only
-static void iface_down(const struct linkd_iface *iface) {
+static void iface_down(struct linkd_iface *iface) {
   const char *ifname = iface->name;
 
+  // ifupdown aborts ifdown on pre-down failure: link stays up
   if (run_phase(iface->pre_down, iface, ifname, "pre-down", "stop") != 0) return;
   dhcp_stop(ifname);
   rtnl_link_down(ifname);
+  iface_applied_clear(ifname);
   if (iface_is_bond(iface) && iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, NULL);
   if (iface_owns_device(iface)) iface_del_created(ifname);
   run_phase(iface->post_down, iface, ifname, "post-down", "stop");
 }
 
 void iface_teardown(const char *ifname) {
-  const struct linkd_iface *iface = ifaces_find(ifname);
+  struct linkd_iface *iface = ifaces_find(ifname);
   if (iface) iface_down(iface);
 }
 
-void iface_teardown_removed(const struct linkd_iface *iface) {
+void iface_teardown_removed(struct linkd_iface *iface) {
   if (iface) iface_down(iface);
 }

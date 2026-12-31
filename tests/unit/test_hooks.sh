@@ -40,6 +40,19 @@ iface hk2 inet static
     down echo "D2 \$PHASE" >> ${LOG}
     pre-down echo "D3 \$PHASE" >> ${LOG}
     post-down echo "D4 \$PHASE" >> ${LOG}
+
+auto g1
+iface g1 inet static
+    address 10.60.2.1/24
+    pre-up exit 3
+    post-up echo "G1-NEVER" >> ${LOG}
+
+auto g2
+iface g2 inet static
+    address 10.60.3.1/24
+    post-up echo "G2-OK" >> ${LOG}
+    post-up exit 7
+    post-up echo "G2-AFTER" >> ${LOG}
 EOF
 
 cat > "${T}/linkd.cnf" <<EOF
@@ -54,13 +67,27 @@ fi
 unshare --user --map-root-user --net sh -c "
   ${T}/bin/ip link add hk1 type dummy
   ${T}/bin/ip link add hk2 type dummy
+  ${T}/bin/ip link add g1 type dummy
+  ${T}/bin/ip link add g2 type dummy
   ${BIN} --config ${T}/linkd.cnf --resync-interval 0 >${T}/linkd.log 2>&1 &
   dpid=\$!
   i=0
   while [ \$i -lt 150 ] && ! grep -q '^K2 ' ${LOG}; do sleep 0.1; i=\$((i + 1)); done
+  # let g1/g2 procedures settle: g2's post-up list ends in a failure marker
+  sleep 2
+  {
+    echo \"G1FLAGS \$(ip -o link show g1 | sed -n 's/.*g1: <\([^>]*\)>.*/\1/p')\"
+    echo \"G1ADDR \$(ip -o addr show dev g1 | grep -c 'inet ')\"
+    echo \"G2FLAGS \$(ip -o link show g2 | sed -n 's/.*g2: <\([^>]*\)>.*/\1/p')\"
+    echo \"G2ADDR \$(ip -o addr show dev g2 | grep -c 'inet ')\"
+  } > ${T}/status
   ${T}/bin/ifdown hk2
   i=0
   while [ \$i -lt 150 ] && ! grep -q '^D4 ' ${LOG}; do sleep 0.1; i=\$((i + 1)); done
+  # re-arm check: bringing g1 up again must re-run the failing pre-up
+  ${T}/bin/ip link set g1 up
+  sleep 1
+  echo "G1BFLAGS $(ip -o link show g1 | sed -n 's/.*g1: <\([^>]*\)>.*/\1/p')" >> ${T}/status
   kill -TERM \$dpid 2>/dev/null
   wait \$dpid 2>/dev/null || true
 " || cat "${T}/linkd.log" >&2
@@ -92,6 +119,42 @@ grep '^D4 ' "${LOG}" | grep -q "post-down" \
   || { echo "FAIL: post-down PHASE wrong" >&2; exit 1; }
 echo "PASS: PHASE pre-down/post-down, MODE=stop on the down side"
 
-# hooks ran as the daemon's children: state settled
 grep -q "^C1 " "${LOG}" || { echo "FAIL: post-up list never ran" >&2; exit 1; }
+echo "PASS: post-up list ran"
+
+# --- pre-up gating: interfaces(5) pre-up failure -> not configured, link not up
+g1f=$(awk '/^G1FLAGS/{print $2}' "${T}/status")
+case "$g1f" in
+  *UP*) echo "FAIL: pre-up failure left g1 admin-up: $g1f" >&2; exit 1 ;;
+esac
+echo "PASS: pre-up failure leaves the link down (interfaces(5))"
+g1a=$(awk '/^G1ADDR/{print $2}' "${T}/status")
+[ "$g1a" = "0" ] || { echo "FAIL: pre-up failure still addressed g1: $g1a" >&2; exit 1; }
+echo "PASS: pre-up failure skips addressing"
+grep -q '^G1-NEVER' "${LOG}" && { echo "FAIL: post-up ran after pre-up failure" >&2; exit 1; }
+echo "PASS: pre-up failure skips post-up"
+
+# --- post-up failure: link keeps its state, later hooks stop (interfaces(5))
+g2f=$(awk '/^G2FLAGS/{print $2}' "${T}/status")
+case "$g2f" in
+  *UP,LOWER_UP*) : ;;
+  *) echo "FAIL: post-up failure tore g2 down: $g2f" >&2; exit 1 ;;
+esac
+g2a=$(awk '/^G2ADDR/{print $2}' "${T}/status")
+[ "$g2a" = "1" ] || { echo "FAIL: g2 addressing lost: $g2a" >&2; exit 1; }
+grep -q '^G2-OK' "${LOG}" || { echo "FAIL: G2-OK missing" >&2; exit 1; }
+grep -q '^G2-AFTER' "${LOG}" && { echo "FAIL: post-up list continued past failure" >&2; exit 1; }
+echo "PASS: post-up failure keeps link up+addressed, list stops at the failure"
+
+# --- applied-state: procedure runs once, re-arms after down
+u=$(grep -c "^U " "${LOG}")
+[ "$u" = "1" ] || { echo "FAIL: hk1 pre-up ran $u times, want 1" >&2; exit 1; }
+echo "PASS: self-caused up event does not re-run the procedure"
+g1b=$(awk '/^G1BFLAGS/{print $2}' "${T}/status")
+case "$g1b" in
+  *UP*) echo "FAIL: external up left g1 up despite failing pre-up: $g1b" >&2; exit 1 ;;
+esac
+n=$(grep -c 'hook .exit 3. failed' "${T}/linkd.log")
+[ "$n" = "2" ] || { echo "FAIL: pre-up re-arm runs $n, want 2" >&2; exit 1; }
+echo "PASS: external up re-runs the procedure (applied cleared by the abort)"
 echo "==> test_hooks done"
