@@ -256,8 +256,7 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/budget" "${CFGDIR}" fail 2> "${TMPDIR}/bu
 fi
 assert_file_contains "${TMPDIR}/budget.err" "budget exceeded" "cnf_max_arg_len -> E2BIG"
 
-# top-level unknown keyword: Debian calls it fatal ("misplaced option"),
-# clean failure here
+# top-level unknown: fatal, Debian "misplaced option" (interfaces(5))
 cat > "${CFGDIR}/unknown" <<'EOF'
 bogus-directive foo
 EOF

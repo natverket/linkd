@@ -19,8 +19,8 @@ T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
 mkdir -p "${T}/net" "${T}/emptybin"
 
-# `auto` or nothing is applied. swp-test does not exist, so the link-up fails
-# and is logged; dhcp_start still runs, which is what is under test.
+# swp-test created in-netns pre-start; apply runs auto stanzas with a present
+# or creatable device only (ifup -a)
 cat > "${T}/net/interfaces" <<EOF
 auto swp-test
 iface swp-test inet dhcp
@@ -30,21 +30,25 @@ iface swp-static inet static
     address 10.9.9.9/24
 EOF
 
-# An empty netns isolates daemon and clients. The timeouts below are shorter
-# than the 30 s mirror await deadline, so reaps must ride the SIGCHLD
-# semaphore, not a resync.
+# An empty netns isolates daemon and clients. timeout 2 is shorter than the
+# 30 s mirror await deadline, so the reap must ride the SIGCHLD semaphore.
 if unshare --user --map-root-user --net true 2>/dev/null; then
   in_ns() { unshare --user --map-root-user --net "$@"; }
 else
   in_ns() { "$@"; }
 fi
 
+mkdir -p "${T}/bin"
+ln -sf "${BIN}" "${T}/bin/ip"
+
 run_linkd() {
   # run_linkd <config> [timeout]
   tmo=${2:-3}
-  in_ns timeout "${tmo}" env PATH="${T}/emptybin" DHCP_LOG="${T}/dhcp.log" \
-    "${BIN}" --config "$1" --resync-interval 0 \
-    >"${T}/linkd.log" 2>&1 || true
+  in_ns sh -c "
+    ${T}/bin/ip link add swp-test type dummy
+    timeout ${tmo} env PATH='${T}/emptybin' DHCP_LOG='${T}/dhcp.log' \
+      '${BIN}' --config '$1' --resync-interval 0
+  " >"${T}/linkd.log" 2>&1 || true
   cat "${T}/linkd.log"
 }
 
@@ -94,10 +98,11 @@ config_iface ${T}/net/interfaces
 dhcp_client ${FIXTURE} --from-dropin {{interface}}
 EOF
 
-if unshare --user --map-root-user --mount true 2>/dev/null; then
+if unshare --user --map-root-user --mount --net true 2>/dev/null; then
   : > "${T}/dhcp.log"
-  unshare --user --map-root-user --mount sh -c "
+  unshare --user --map-root-user --mount --net sh -c "
     mount --bind '${T}/etc' /etc || exit 1
+    ${T}/bin/ip link add swp-test type dummy || exit 1
     timeout 15 env PATH='${T}/emptybin' DHCP_LOG='${T}/dhcp.log' \
       '${BIN}' --resync-interval 0
   " >"${T}/linkd.log" 2>&1 || true
@@ -131,10 +136,10 @@ n=$(wc -l < "${T}/dhcp.log" | tr -d ' ')
 assert_eq "${n}" "4" "one initial plus exactly three restart spawns"
 
 # --- a stop cancels a pending restart ------------------------------------------
-# first death (~0.15 s) arms restart 1 for ~1.15 s; TERM at 0.6 s must finish
-# the shutdown without waiting out that delay
+# death ~0.15 s arms restart 1 ~1.15 s; TERM 0.6 s finishes before the delay
 : > "${T}/dhcp.log"
 in_ns sh -c "
+  ${T}/bin/ip link add swp-test type dummy
   env PATH='${T}/emptybin' DHCP_LOG='${T}/dhcp.log' \
     '${BIN}' --config '${T}/render.cnf' --resync-interval 0 \
     >'${T}/linkd3.log' 2>&1 &

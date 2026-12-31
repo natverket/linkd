@@ -196,12 +196,13 @@ static void link_seen_drop(const char *name) {
   }
 }
 
-// apply pass: `auto` ifaces; VRF devices first (enslavement needs master)
+// apply pass: auto-class stanzas (ifup -a); VRF devices first (enslavement
+// needs master)
 int nl_apply_configured(void) {
   struct linkd_iface *cur;
 
   for (cur = ifaces_list(); cur; cur = cur->next) {
-    if (!cur->auto_flag) continue;
+    if (!(cur->auto_flag & IFACE_AUTO)) continue;
     if (!iface_is_vrf(cur)) continue;
     log_info("apply: vrf %s table %d", cur->name, cur->vrf_table);
     rtnl_vrf_create(cur->name, (uint32_t)cur->vrf_table);
@@ -209,9 +210,14 @@ int nl_apply_configured(void) {
   }
 
   for (cur = ifaces_list(); cur; cur = cur->next) {
-    if (!cur->auto_flag) continue;
-    // applied stanzas are settled; ifreload acts on the changed set (ifreload(8))
+    if (!(cur->auto_flag & IFACE_AUTO)) continue;
+    // already applied: skip
     if (iface_is_applied(cur->name)) continue;
+    // absent and not device-owning: skip
+    if (!if_nametoindex(cur->name) && !iface_owns_device(cur)) {
+      log_warn("apply: %s absent, waiting for appearance", cur->name);
+      continue;
+    }
     iface_configure(cur->name);
   }
   return 0;
@@ -259,7 +265,7 @@ static int handle_link(struct nlmsghdr *nh) {
   if (nh->nlmsg_type == RTM_DELLINK) {
     vrf_member_remove(ifi->ifi_index);
     if (is_vrf || vrf_master_find(ifi->ifi_index)) {
-      // untrack on removal; standing exclusion survives recreation
+      // untrack on removal; filter entries are table-keyed
       if (vrf_table) nl_filter_untrack(vrf_table);
       vrf_master_remove(ifi->ifi_index);
       log_info("netlink: vrf %s removed", ifname);
@@ -291,13 +297,15 @@ static int handle_link(struct nlmsghdr *nh) {
   // dump replies: state only; procedures run on events
   if (nh->nlmsg_flags & NLM_F_MULTI) return 0;
   if (up && prev != 1) {
-    // applied: the procedure's own up event, not an operator's
-    if (!iface_is_applied(ifname)) iface_configure(ifname);
+    // configure-on-UP: auto/hotplug classes only (ifup(8) --allow)
+    struct linkd_iface *cfg = ifaces_find(ifname);
+    if (cfg && cfg->auto_flag && !iface_is_applied(ifname)) iface_configure(ifname);
   } else if (!up && prev == 1)
     iface_teardown(ifname);
   else if (!up && prev == -1) {
     struct linkd_iface *cfg = ifaces_find(ifname);
-    if (cfg && cfg->auto_flag) {
+    // hotplug class includes auto (ifup --allow=hotplug)
+    if (cfg && (cfg->auto_flag & (IFACE_AUTO | IFACE_HOTPLUG))) {
       log_info("netlink: hotplug %s auto-flagged, bringing up", ifname);
       rtnl_link_up(ifname);
     }

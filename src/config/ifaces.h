@@ -23,13 +23,13 @@ struct iface_bond_opt {
   struct iface_bond_opt *next;
 };
 
-// one hook command; up/down alias onto post-up/pre-down, file order kept (interfaces(5))
+// hook list entry (interfaces(5))
 struct iface_hook {
   char              *cmd;
   struct iface_hook *next;
 };
 
-// stanza option for IF_<OPTION> env; all recorded, unknown included (interfaces(5))
+// IF_<OPTION> env entry (interfaces(5))
 struct iface_option {
   char                *name;  // as written
   char                *value; // args joined by single spaces

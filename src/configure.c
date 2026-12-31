@@ -234,8 +234,7 @@ static void iface_del_created(const char *ifname) {
   if (rtnl_link_del(ifname) != 0) log_error("configure: delete %s failed: %s", ifname, strerror(errno));
 }
 
-// procedure state: set once addressing applied; gates re-runs on self-caused
-// up events; cleared by teardown, pre-up failure, device loss
+// iface applied-state table, keyed by iface name
 #define APPLIED_MAX 64
 static struct {
   char name[IF_NAMESIZE];
@@ -271,16 +270,19 @@ void iface_applied_clear(const char *ifname) {
   if (p) *p = 0;
 }
 
+// interfaces(5) pre-up failure state: not configured, link not up
+static int configure_abort(const char *ifname) {
+  if (if_nametoindex(ifname)) rtnl_link_down(ifname);
+  iface_applied_clear(ifname);
+  return 1;
+}
+
 int iface_configure(const char *ifname) {
   struct linkd_iface *iface = ifaces_find(ifname);
   if (!iface) return 0;
 
   // interfaces(5) pre-up: failure aborts, no bring-up, not configured
-  if (run_phase(iface->pre_up, iface, ifname, "pre-up", "start") != 0) {
-    rtnl_link_down(ifname);
-    iface_applied_clear(ifname);
-    return 1;
-  }
+  if (run_phase(iface->pre_up, iface, ifname, "pre-up", "start") != 0) return configure_abort(ifname);
 
   if (iface->vlan_id >= 0) {
     const char *raw = iface->vlan_raw_device;
@@ -316,7 +318,7 @@ int iface_configure(const char *ifname) {
       log_info("configure: %s dummy", ifname);
       if (rtnl_link_add(&cfg) != 0) {
         log_error("configure: %s dummy create failed: %s", ifname, strerror(errno));
-        return 1;
+        return configure_abort(ifname);
       }
     }
   }
@@ -326,16 +328,16 @@ int iface_configure(const char *ifname) {
     memset(&cfg, 0, sizeof(cfg));
     cfg.name = ifname;
     cfg.kind = "bond";
-    if (bond_opts_into(&cfg, iface) != 0) return 1;
+    if (bond_opts_into(&cfg, iface) != 0) return configure_abort(ifname);
     if (!if_nametoindex(ifname)) {
       log_info("configure: %s bond", ifname);
       if (rtnl_link_add(&cfg) != 0) {
         log_error("configure: %s bond create failed: %s", ifname, strerror(errno));
-        return 1;
+        return configure_abort(ifname);
       }
     } else if (cfg.bond_n > 0 && rtnl_bond_opts_set(ifname, &cfg) != 0) {
       log_error("configure: %s bond options failed: %s", ifname, strerror(errno));
-      return 1;
+      return configure_abort(ifname);
     }
     if (iface->bond_slaves) bond_for_each_slave(iface->bond_slaves, ifname);
   }
@@ -356,7 +358,7 @@ int iface_configure(const char *ifname) {
       log_info("configure: %s vxlan id %d", ifname, iface->vxlan_id);
       if (rtnl_link_add(&cfg) != 0) {
         log_error("configure: %s vxlan create failed: %s", ifname, strerror(errno));
-        return 1;
+        return configure_abort(ifname);
       }
     }
   }
@@ -396,7 +398,7 @@ int iface_configure(const char *ifname) {
   if (iface->bond_master) {
     if (rtnl_link_set_master(ifname, iface->bond_master) != 0) {
       log_error("configure: %s enslave to %s failed: %s", ifname, iface->bond_master, strerror(errno));
-      return 1;
+      return configure_abort(ifname);
     }
   }
 
@@ -418,8 +420,7 @@ int iface_configure(const char *ifname) {
   }
   if (iface->mtu) rtnl_link_set_mtu(ifname, iface->mtu);
   if (iface->hwaddress) rtnl_link_set_hwaddr(ifname, iface->hwaddress);
-  // post-up failure keeps the kernel state (interfaces(5)); applied marks the
-  // settled procedure against self-caused up events
+  // set before post-up: failure below keeps it (interfaces(5))
   iface_applied_set(ifname);
   if (run_phase(iface->post_up, iface, ifname, "post-up", "start") != 0) return 2;
   return 0;

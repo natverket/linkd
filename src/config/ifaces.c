@@ -402,7 +402,7 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       return sub; // registry re-dispatch; no free
     }
 
-    // IF_<OPTION> covers every stanza option (interfaces(5)); unknown kept, no abort
+    // record every stanza option for the env (interfaces(5))
     iface_add_option(iface, sub->name, sub->argc ? join_args(sub) : strdup(""));
 
     if (0) {
@@ -689,7 +689,7 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       if (sub->argc != 1 || bond_opt_check(sub->name + 5, sub->argv[0], sub->name) != 0) goto fail;
       iface_add_bond_opt(iface, sub->name + 5, sub->argv[0]);
     }
-    // unknown option: bagged, not an error (interfaces(5))
+    // unknown option: no error (interfaces(5))
     cnf_directive_free(sub);
   }
 

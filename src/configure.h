@@ -5,7 +5,7 @@
 
 struct linkd_iface;
 
-// 0 done, 1 pre-up/creation abort (link not up), 2 post-up hook failed
+// 0 done, 1 aborted (link down if present, not applied), 2 post-up hook failed
 int  iface_configure(const char *ifname);
 void iface_teardown(const char *ifname);
 int  iface_is_applied(const char *ifname);

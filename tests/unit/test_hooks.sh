@@ -1,10 +1,8 @@
 #!/bin/sh
-# Hook runtime semantics against the live daemon (netns): ordered lists,
-# aliases, IF_* env, phase values.
+# Hook runtime matrix against the live daemon (netns).
 #
-# interfaces(5) ENVIRONMENT VARIABLES: PHASE distinguishes pre-up/post-up/
-# pre-down/post-down; up/down are aliases appending to the post-up/pre-down
-# lists. ifup(8): pre-up before bring-up, up commands after.
+# interfaces(5): PHASE per list; up/down alias onto post-up/pre-down.
+# ifup(8): pre-up runs before bring-up, up commands after.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "${HERE}/../.." && pwd)
@@ -53,6 +51,32 @@ iface g2 inet static
     post-up echo "G2-OK" >> ${LOG}
     post-up exit 7
     post-up echo "G2-AFTER" >> ${LOG}
+
+auto a1
+iface a1 inet static
+    address 10.64.1.1/24
+
+allow-hotplug h1
+iface h1 inet static
+    address 10.64.2.1/24
+
+allow-hotplug h2
+iface h2 inet static
+    address 10.64.3.1/24
+
+iface m1 inet static
+    address 10.64.4.1/24
+
+auto vxb
+iface vxb inet static
+    address 10.65.0.1/24
+    vxlan-id 7
+    vxlan-dev nosuchunder
+
+auto bm1
+iface bm1 inet static
+    address 10.65.1.1/24
+    bond-master nosuchbond
 EOF
 
 cat > "${T}/linkd.cnf" <<EOF
@@ -69,22 +93,41 @@ unshare --user --map-root-user --net sh -c "
   ${T}/bin/ip link add hk2 type dummy
   ${T}/bin/ip link add g1 type dummy
   ${T}/bin/ip link add g2 type dummy
+  ${T}/bin/ip link add a1 type dummy
+  ${T}/bin/ip link add h1 type dummy
+  ${T}/bin/ip link add m1 type dummy
+  ${T}/bin/ip link add bm1 type dummy
   ${BIN} --config ${T}/linkd.cnf --resync-interval 0 >${T}/linkd.log 2>&1 &
   dpid=\$!
   i=0
   while [ \$i -lt 150 ] && ! grep -q '^K2 ' ${LOG}; do sleep 0.1; i=\$((i + 1)); done
-  # let g1/g2 procedures settle: g2's post-up list ends in a failure marker
-  sleep 2
+  # g1/g2 settled before status
+  sleep 1
   {
     echo \"G1FLAGS \$(ip -o link show g1 | sed -n 's/.*g1: <\([^>]*\)>.*/\1/p')\"
     echo \"G1ADDR \$(ip -o addr show dev g1 | grep -c 'inet ')\"
     echo \"G2FLAGS \$(ip -o link show g2 | sed -n 's/.*g2: <\([^>]*\)>.*/\1/p')\"
     echo \"G2ADDR \$(ip -o addr show dev g2 | grep -c 'inet ')\"
+    echo \"A1 \$(ip -o addr show dev a1 | grep -c 10.64)\"
+    echo \"H1 \$(ip -o addr show dev h1 | grep -c 10.64)\"
+    echo \"M0 \$(ip -o link show m1 | grep -c 'UP,LOWER_UP')\"
+    echo \"VB \$(ip -o link show vxb 2>/dev/null | grep -c ': vxb')\"
+    echo \"BMF \$(ip -o link show bm1 | sed -n 's/.*bm1: <\([^>]*\)>.*/\1/p')\"
+    echo \"BMA \$(ip -o addr show dev bm1 | grep -c 'inet ')\"
   } > ${T}/status
+  ${T}/bin/ip link add h2 type dummy
+  ${T}/bin/ip link set m1 up
+  i=0
+  while [ \$i -lt 100 ] && [ \$(ip -o addr show dev h2 | grep -c 10.64) = 0 ]; do sleep 0.1; i=\$((i + 1)); done
+  sleep 1
+  {
+    echo \"H2 \$(ip -o addr show dev h2 | grep -c 10.64)\"
+    echo \"M1 \$(ip -o addr show dev m1 | grep -c 10.64)\"
+  } >> ${T}/status
   ${T}/bin/ifdown hk2
   i=0
   while [ \$i -lt 150 ] && ! grep -q '^D4 ' ${LOG}; do sleep 0.1; i=\$((i + 1)); done
-  # re-arm check: bringing g1 up again must re-run the failing pre-up
+  # g1 up again: failing pre-up re-runs
   ${T}/bin/ip link set g1 up
   sleep 1
   echo "G1BFLAGS $(ip -o link show g1 | sed -n 's/.*g1: <\([^>]*\)>.*/\1/p')" >> ${T}/status
@@ -157,4 +200,34 @@ esac
 n=$(grep -c 'hook .exit 3. failed' "${T}/linkd.log")
 [ "$n" = "2" ] || { echo "FAIL: pre-up re-arm runs $n, want 2" >&2; exit 1; }
 echo "PASS: external up re-runs the procedure (applied cleared by the abort)"
+
+# --- class split: auto=apply, allow-hotplug=appearance, manual=never --------
+# ifup(8) --allow=hotplug includes auto stanzas; ifup -a excludes hotplug-only
+[ "$(awk '/^A1/{print $2}' "${T}/status")" = "1" ] \
+  || { echo "FAIL: auto iface a1 not applied at boot" >&2; exit 1; }
+echo "PASS: auto stanza applies at boot (ifup -a)"
+[ "$(awk '/^H1/{print $2}' "${T}/status")" = "0" ] \
+  || { echo "FAIL: hotplug-only iface configured at boot" >&2; exit 1; }
+echo "PASS: allow-hotplug-only stanza idle while present at boot (ifup -a excludes it)"
+[ "$(awk '/^H2/{print $2}' "${T}/status")" = "1" ] \
+  || { echo "FAIL: appearance did not configure h2" >&2; exit 1; }
+echo "PASS: allow-hotplug iface configures on NEWLINK appearance"
+[ "$(awk '/^M0/{print $2}' "${T}/status")" = "0" ] \
+  || { echo "FAIL: daemon raised unclassed m1 at boot" >&2; exit 1; }
+[ "$(awk '/^M1/{print $2}' "${T}/status")" = "0" ] \
+  || { echo "FAIL: manual iface configured from an external up" >&2; exit 1; }
+echo "PASS: manual iface: no daemon action, external up configures nothing"
+
+# --- failed creation/enslave: no half-configured admin-UP device (ifup(8)) ---
+vb=$(awk '/^VB/{print $2}' "${T}/status")
+[ "$vb" = "0" ] || { echo "FAIL: vxb exists after failed vxlan creation" >&2; exit 1; }
+grep -q 'vxlan create failed' "${T}/linkd.log" \
+  || { echo "FAIL: no vxlan create failure logged" >&2; exit 1; }
+bmf=$(awk '/^BMF/{print $2}' "${T}/status")
+case "$bmf" in
+  *UP*) echo "FAIL: bm1 admin-up after enslave failure: $bmf" >&2; exit 1 ;;
+esac
+bma=$(awk '/^BMA/{print $2}' "${T}/status")
+[ "$bma" = "0" ] || { echo "FAIL: bm1 addressed after abort: $bma" >&2; exit 1; }
+echo "PASS: aborted procedures leave no half-configured admin-UP device"
 echo "==> test_hooks done"

@@ -164,7 +164,7 @@ EOF
   assert_contains "${out}" '"code":-32602' "string content does not trip the depth guard"
 
   # --- reload: error shape on a broken interfaces file ---
-  # arity error on a known directive; unknown stanza options stay non-fatal
+  # arity error on a known directive; unknown options: see test_parse.sh
   echo '    bridge-stp' >> "${T}/interfaces"
   if "${T}/linkctl" reload >"${T}/reload.err" 2>&1; then
     echo "FAIL: reload with broken config must error" >&2
