@@ -203,7 +203,7 @@ vm_guest() {
     printf '%s\n' 'ok()   { echo "PASS: $*" >&3; }'
     printf '%s\n' 'ng()   { echo "FAIL: $*" >&3; fail=1; }'
     printf '%s\n' 'note() { echo "NOTE: $*" >&3; }'
-    printf '%s\n' 'vmexit() { echo "VM: done rc=$fail" >&3; echo "VM: done rc=$fail" >>/dev/console 2>/dev/null; exit 0; }'
+    printf '%s\n' 'vmexit() { echo "VM: done rc=$fail" >&3; sleep 1; exit 0; }'
     printf '%s\n' 'waitfor() { n=0; while [ $n -lt $2 ]; do eval "$1" && return 0; sleep 0.2; n=$((n+1)); done; return 1; }'
     while read -r m; do
       printf 'insmod /lib/mod/%s >/dev/console 2>&1 || echo "NOTE: insmod %s failed" >&3\n' "$m" "$m"
