@@ -121,6 +121,22 @@ static char *read_matching(int fd, int *is_error) {
   return found;
 }
 
+// true when the control socket accepts connections: distinguishes "no
+// daemon" from "daemon refused the request" for the ifup/ifdown fallback
+int linkd_reachable(void) {
+  struct sockaddr_un addr;
+  int                fd, ok;
+
+  fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return 0;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  strncpy(addr.sun_path, CTL_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+  ok = (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+  close(fd);
+  return ok;
+}
+
 int linkd_call(const char *method, const char *params_json) {
   char *request, *response;
   int   is_error = 0, fd;

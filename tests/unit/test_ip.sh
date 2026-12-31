@@ -116,7 +116,7 @@ reloadx() {
   fi
   echo "PASS: ifreload -> rc ${rc}"
 }
-# ifdx <want-rc> IF; multicall ifdown (clears IFF_UP; daemon tears down on event)
+# ifdx <want-rc> IF; multicall ifdown -> daemon intent (iface.down)
 ifdx() {
   want=$1; shift
   rc=0
@@ -700,7 +700,7 @@ EOF
       fi
     done
     echo "PASS: ifdown bond0 -> bond removed, b1/b2 released"
-    ifdx 1 bond0 # gone: ENODEV on the second call
+    ifdx 0 bond0 # defined, not configured: ifdown exits 0 (observed 0.8.37)
     if ip link show bond0 >/dev/null 2>&1; then
       fail "ifdown bond0 twice: device reappeared"
     fi

@@ -15,7 +15,7 @@ BIN="${BUILD_DIR}/linkd"
 T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
 mkdir -p "${T}/bin"
-for c in ip ifup ifdown ifquery; do ln -s "${BIN}" "${T}/bin/$c"; done
+for c in ip ifup ifdown ifquery ifreload linkctl; do ln -s "${BIN}" "${T}/bin/$c"; done
 LOG="${T}/hooks.log"
 : > "${LOG}"
 
@@ -114,6 +114,7 @@ unshare --user --map-root-user --net sh -c "
     echo \"VB \$(ip -o link show vxb 2>/dev/null | grep -c ': vxb')\"
     echo \"BMF \$(ip -o link show bm1 | sed -n 's/.*bm1: <\([^>]*\)>.*/\1/p')\"
     echo \"BMA \$(ip -o addr show dev bm1 | grep -c 'inet ')\"
+    echo \"U1 \$(grep -c '^U ' ${LOG})\"
   } > ${T}/status
   ${T}/bin/ip link add h2 type dummy
   ${T}/bin/ip link set m1 up
@@ -127,15 +128,50 @@ unshare --user --map-root-user --net sh -c "
   ${T}/bin/ifdown hk2
   i=0
   while [ \$i -lt 150 ] && ! grep -q '^D4 ' ${LOG}; do sleep 0.1; i=\$((i + 1)); done
-  # g1 up again: failing pre-up re-runs
+  # intent: manual configures via ifup only; applied ifup is a no-op (ifup(8))
+  ${T}/bin/ifup m1
+  ${T}/bin/ifup hk1
+  {
+    echo \"M2 \$(ip -o addr show dev m1 | grep -c 10.64)\"
+    ${T}/bin/ifup >/dev/null 2>&1; echo \"USGR \$?\"
+    ${T}/bin/ifup --bogus x >/dev/null 2>&1; echo \"UBOGUS \$?\"
+    ${T}/bin/ifdown undefined-if >/dev/null 2>&1; echo \"UDEF \$?\"
+    ${T}/bin/ifreload >/dev/null 2>&1; echo \"IRELOAD \$?\"
+  } >> ${T}/status
+  ${T}/bin/ifup -a >/dev/null 2>&1; echo \"UALL \$?\" >> ${T}/status
+  ${T}/bin/linkctl server/discover > ${T}/discover.out 2>&1
+  echo \"H1B \$(ip -o addr show dev h1 | grep -c 10.64)\" >> ${T}/status
+  ${T}/bin/ifdown -a >/dev/null 2>&1; echo \"DALL \$?\" >> ${T}/status
+  echo \"HK1B \$(ip -o link show hk1 | sed -n 's/.*hk1: <\([^>]*\)>.*/\1/p')\" >> ${T}/status
+  ${T}/bin/ifup hk1
+  i=0
+  while [ \$i -lt 100 ] && [ \$(grep -c '^U ' ${LOG}) -lt 2 ]; do sleep 0.1; i=\$((i + 1)); done
+  echo \"U2 \$(grep -c '^U ' ${LOG})\" >> ${T}/status
   ${T}/bin/ip link set g1 up
   sleep 1
-  echo "G1BFLAGS $(ip -o link show g1 | sed -n 's/.*g1: <\([^>]*\)>.*/\1/p')" >> ${T}/status
+  echo \"G1BFLAGS \$(ip -o link show g1 | sed -n 's/.*g1: <\([^>]*\)>.*/\1/p')\" >> ${T}/status
   kill -TERM \$dpid 2>/dev/null
   wait \$dpid 2>/dev/null || true
 " || cat "${T}/linkd.log" >&2
 
+# degraded fallback: netns with no daemon
+unshare --user --map-root-user --net sh -c "
+  ${T}/bin/ip link add t1 type dummy
+  ${T}/bin/ifup t1 >${T}/fb.log 2>&1
+  echo \"FBRC \$?\"
+  echo \"FBWARN \$(grep -c 'not reachable' ${T}/fb.log)\"
+  echo \"FBUP \$(ip -o link show t1 | grep -c 'UP,LOWER_UP')\"
+  ${T}/bin/ifup -a >>${T}/fb.log 2>&1
+  echo \"FBALL \$?\"
+" > "${T}/fallback" 2>&1
+
 # --- env contents -------------------------------------------------------------
+st() { awk -v k="$1" '$1==k{print $2}' "${T}/status"; }
+assert_st() { # assert_st KEY EXPECT DESC
+  got=$(st "$1")
+  [ "$got" = "$2" ] || { echo "FAIL: $3: got '$got' want '$2'" >&2; exit 1; }
+  echo "PASS: $3"
+}
 assert_file_contains "${LOG}" "U pre-up start hk1 10.60.0.1 255.255.255.0 10.60.0.255 odd!value" \
   "pre-up env: PHASE/MODE/IFACE + IF_ADDRESS/netmask/broadcast + unknown IF_*"
 
@@ -166,68 +202,85 @@ grep -q "^C1 " "${LOG}" || { echo "FAIL: post-up list never ran" >&2; exit 1; }
 echo "PASS: post-up list ran"
 
 # --- pre-up gating: interfaces(5) pre-up failure -> not configured, link not up
-g1f=$(awk '/^G1FLAGS/{print $2}' "${T}/status")
+g1f=$(st G1FLAGS)
 case "$g1f" in
   *UP*) echo "FAIL: pre-up failure left g1 admin-up: $g1f" >&2; exit 1 ;;
 esac
 echo "PASS: pre-up failure leaves the link down (interfaces(5))"
-g1a=$(awk '/^G1ADDR/{print $2}' "${T}/status")
-[ "$g1a" = "0" ] || { echo "FAIL: pre-up failure still addressed g1: $g1a" >&2; exit 1; }
-echo "PASS: pre-up failure skips addressing"
+assert_st G1ADDR 0 "pre-up failure skips addressing"
 grep -q '^G1-NEVER' "${LOG}" && { echo "FAIL: post-up ran after pre-up failure" >&2; exit 1; }
 echo "PASS: pre-up failure skips post-up"
 
 # --- post-up failure: link keeps its state, later hooks stop (interfaces(5))
-g2f=$(awk '/^G2FLAGS/{print $2}' "${T}/status")
+g2f=$(st G2FLAGS)
 case "$g2f" in
   *UP,LOWER_UP*) : ;;
   *) echo "FAIL: post-up failure tore g2 down: $g2f" >&2; exit 1 ;;
 esac
-g2a=$(awk '/^G2ADDR/{print $2}' "${T}/status")
-[ "$g2a" = "1" ] || { echo "FAIL: g2 addressing lost: $g2a" >&2; exit 1; }
+assert_st G2ADDR 1 "g2 addressing kept past post-up failure"
 grep -q '^G2-OK' "${LOG}" || { echo "FAIL: G2-OK missing" >&2; exit 1; }
 grep -q '^G2-AFTER' "${LOG}" && { echo "FAIL: post-up list continued past failure" >&2; exit 1; }
 echo "PASS: post-up failure keeps link up+addressed, list stops at the failure"
 
-# --- applied-state: procedure runs once, re-arms after down
-u=$(grep -c "^U " "${LOG}")
-[ "$u" = "1" ] || { echo "FAIL: hk1 pre-up ran $u times, want 1" >&2; exit 1; }
-echo "PASS: self-caused up event does not re-run the procedure"
-g1b=$(awk '/^G1BFLAGS/{print $2}' "${T}/status")
+# --- applied-state: procedure runs once, re-arms after down ---
+assert_st U1 1 "self-event and no-op ifup do not re-run the procedure"
+g1b=$(st G1BFLAGS)
 case "$g1b" in
   *UP*) echo "FAIL: external up left g1 up despite failing pre-up: $g1b" >&2; exit 1 ;;
 esac
 n=$(grep -c 'hook .exit 3. failed' "${T}/linkd.log")
-[ "$n" = "2" ] || { echo "FAIL: pre-up re-arm runs $n, want 2" >&2; exit 1; }
+# g1 attempts: boot apply, ifreload, ifup -a, external flip
+[ "$n" = "4" ] || { echo "FAIL: pre-up attempts $n, want 4" >&2; exit 1; }
 echo "PASS: external up re-runs the procedure (applied cleared by the abort)"
 
 # --- class split: auto=apply, allow-hotplug=appearance, manual=never --------
 # ifup(8) --allow=hotplug includes auto stanzas; ifup -a excludes hotplug-only
-[ "$(awk '/^A1/{print $2}' "${T}/status")" = "1" ] \
-  || { echo "FAIL: auto iface a1 not applied at boot" >&2; exit 1; }
-echo "PASS: auto stanza applies at boot (ifup -a)"
-[ "$(awk '/^H1/{print $2}' "${T}/status")" = "0" ] \
-  || { echo "FAIL: hotplug-only iface configured at boot" >&2; exit 1; }
-echo "PASS: allow-hotplug-only stanza idle while present at boot (ifup -a excludes it)"
-[ "$(awk '/^H2/{print $2}' "${T}/status")" = "1" ] \
-  || { echo "FAIL: appearance did not configure h2" >&2; exit 1; }
-echo "PASS: allow-hotplug iface configures on NEWLINK appearance"
-[ "$(awk '/^M0/{print $2}' "${T}/status")" = "0" ] \
-  || { echo "FAIL: daemon raised unclassed m1 at boot" >&2; exit 1; }
-[ "$(awk '/^M1/{print $2}' "${T}/status")" = "0" ] \
-  || { echo "FAIL: manual iface configured from an external up" >&2; exit 1; }
-echo "PASS: manual iface: no daemon action, external up configures nothing"
+assert_st A1 1 "auto stanza applies at boot (ifup -a)"
+assert_st H1 0 "allow-hotplug-only stanza idle while present at boot"
+assert_st H2 1 "allow-hotplug iface configures on NEWLINK appearance"
+assert_st M0 0 "daemon never raised the unclassed iface at boot"
+assert_st M1 0 "manual iface: external up configures nothing"
+echo "PASS: class split per ifup(8) --allow semantics"
 
 # --- failed creation/enslave: no half-configured admin-UP device (ifup(8)) ---
-vb=$(awk '/^VB/{print $2}' "${T}/status")
-[ "$vb" = "0" ] || { echo "FAIL: vxb exists after failed vxlan creation" >&2; exit 1; }
+assert_st VB 0 "no device left behind by failed vxlan creation"
 grep -q 'vxlan create failed' "${T}/linkd.log" \
   || { echo "FAIL: no vxlan create failure logged" >&2; exit 1; }
-bmf=$(awk '/^BMF/{print $2}' "${T}/status")
+bmf=$(st BMF)
 case "$bmf" in
   *UP*) echo "FAIL: bm1 admin-up after enslave failure: $bmf" >&2; exit 1 ;;
 esac
-bma=$(awk '/^BMA/{print $2}' "${T}/status")
-[ "$bma" = "0" ] || { echo "FAIL: bm1 addressed after abort: $bma" >&2; exit 1; }
+assert_st BMA 0 "bm1 unaddressed after abort"
 echo "PASS: aborted procedures leave no half-configured admin-UP device"
+
+# --- intent channel through the control socket (ifup/ifdown) -----------------
+assert_st M2 1 "manual iface configures via ifup intent"
+assert_st USGR 1 "ifup without args: usage exit 1 (ifup(8))"
+assert_st UBOGUS 1 "unknown ifup flag: exit 1"
+assert_st UDEF 1 "ifdown of undefined iface: exit 1 (ifdown(8))"
+assert_st IRELOAD 0 "ifreload reaches the daemon"
+assert_st UALL 1 "ifup -a continues past failures, reports 1 (ifup(8))"
+assert_st H1B 0 "ifup -a leaves hotplug-only untouched"
+assert_st DALL 0 "ifdown -a succeeds on the configured set"
+hk1b=$(st HK1B)
+case "$hk1b" in
+  *UP*) echo "FAIL: ifdown -a left hk1 up: $hk1b" >&2; exit 1 ;;
+esac
+echo "PASS: ifdown -a tears down the configured set (lo included, observed 0.8.37)"
+assert_st U2 2 "ifup after full down re-runs the procedure"
+
+# --- degraded fallback: no daemon ---------------------------------------------
+fbget() { awk -v k="$1" '$1==k{print $2}' "${T}/fallback"; }
+[ "$(fbget FBRC)" = "0" ] || { echo "FAIL: fallback ifup rc=$(fbget FBRC)" >&2; exit 1; }
+[ "$(fbget FBWARN)" = "1" ] || { echo "FAIL: fallback warning missing" >&2; exit 1; }
+[ "$(fbget FBUP)" = "1" ] || { echo "FAIL: fallback did not set admin state" >&2; exit 1; }
+[ "$(fbget FBALL)" = "1" ] || { echo "FAIL: fallback ifup -a rc=$(fbget FBALL), want 1" >&2; exit 1; }
+echo "PASS: no daemon: ifup warns and toggles admin state; -a errors"
+
+# --- discovery lists the intent methods ---------------------------------------
+grep -q '"iface.up"' "${T}/discover.out" \
+  || { echo "FAIL: iface.up missing from server/discover" >&2; exit 1; }
+grep -q '"iface.down"' "${T}/discover.out" \
+  || { echo "FAIL: iface.down missing from server/discover" >&2; exit 1; }
+echo "PASS: server/discover lists iface.up/iface.down with schemas"
 echo "==> test_hooks done"
