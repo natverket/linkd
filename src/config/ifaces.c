@@ -142,7 +142,6 @@ void ifaces_set_auto(const char *name, int flag) {
 void ifaces_free_list(struct linkd_iface *list) {
   struct linkd_iface *cur = list;
   struct linkd_iface *next;
-  struct iface_addr  *a, *anext;
   while (cur) {
     next = cur->next;
     free(cur->name);
@@ -173,17 +172,17 @@ void ifaces_free_list(struct linkd_iface *list) {
     free(cur->bond_primary);
     free(cur->bond_master);
     free(cur->link_type);
-    for (struct iface_bond_opt *o = cur->bond_opts, *onext; o; o = onext) {
-      onext = o->next;
-      free(o->name);
-      free(o->value);
-      free(o);
+    for (struct iface_bond_opt *entry = cur->bond_opts, *entry_next; entry; entry = entry_next) {
+      entry_next = entry->next;
+      free(entry->name);
+      free(entry->value);
+      free(entry);
     }
-    for (a = cur->addrs; a; a = anext) {
-      anext = a->next;
-      free(a->address);
-      free(a->netmask);
-      free(a);
+    for (struct iface_addr *addr = cur->addrs, *addr_next; addr; addr = addr_next) {
+      addr_next = addr->next;
+      free(addr->address);
+      free(addr->netmask);
+      free(addr);
     }
     free(cur);
     cur = next;

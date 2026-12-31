@@ -51,15 +51,15 @@ static size_t             vrf_member_count;
 static size_t             vrf_member_cap;
 
 // append one element; capacity doubles, no fixed cap
-static void *arr_append(void **arr, size_t *n, size_t *cap, size_t esz) {
-  if (*n == *cap) {
-    size_t want  = *cap ? *cap * 2 : 16;
+static void *arr_append(void **arr, size_t *count, size_t *capacity, size_t esz) {
+  if (*count == *capacity) {
+    size_t want  = *capacity ? *capacity * 2 : 16;
     void  *grown = realloc(*arr, want * esz);
     if (!grown) return NULL;
-    *arr = grown;
-    *cap = want;
+    *arr      = grown;
+    *capacity = want;
   }
-  return (char *)(*arr) + ((*n)++) * esz;
+  return (char *)(*arr) + ((*count)++) * esz;
 }
 
 static uint32_t nl_seq = 0;
@@ -455,9 +455,8 @@ int nl_open(void) {
   return fd;
 }
 
-// one GET*+DUMP, replies via handle_nlmsg
-// dumps ride the mirror socket: kernel FIFO orders queued events before dump
-// replies, so replayed transitions match the states the dump records
+// one GET*+DUMP, replies via handle_nlmsg; mirror-socket FIFO keeps queued
+// events ordered before dump replies
 int nl_dump(int fd, uint16_t type, int family) {
   struct {
     struct nlmsghdr nh;
@@ -521,8 +520,8 @@ int nl_dump(int fd, uint16_t type, int family) {
   return rc;
 }
 
-// one dump, restarted on ENOBUFS; dumps of 300+ interfaces can outrun the
-// receive buffer on unprivileged sockets (SO_RCVBUFFORCE denied, rtnetlink(7))
+// one dump, restarted on ENOBUFS (kernel abandoned the dump, rtnetlink(7));
+// 300+ interface dumps outrun unprivileged receive buffers
 static int nl_dump_retry(int fd, uint16_t type, int family) {
   for (int attempt = 0; attempt < 3; attempt++) {
     int rc = nl_dump(fd, type, family);

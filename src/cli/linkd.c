@@ -42,8 +42,7 @@ static const char *const usage[] = {
 #define STACK_SIGNAL   (8 * 1024)
 
 #define MIRROR_WAIT_MS 30000
-// conn slots: linked list of stable nodes (a task's udata points into its
-// node); count = concurrent control clients, no fixed cap; dead slots reused
+// conn list: stable nodes, task udata points into node, dead slots reused
 struct conn_slot {
   sched_task_t     *task;
   int               fd;
@@ -139,8 +138,8 @@ static void ready_remove(const char *path) {
   unlink(path);
 }
 
-static long elapsed_ms(const struct timespec *a, const struct timespec *b) {
-  return (b->tv_sec - a->tv_sec) * 1000L + (b->tv_nsec - a->tv_nsec) / 1000000L;
+static long elapsed_ms(const struct timespec *from, const struct timespec *to) {
+  return (to->tv_sec - from->tv_sec) * 1000L + (to->tv_nsec - from->tv_nsec) / 1000000L;
 }
 
 static void task_mirror(void *udata) {
@@ -185,10 +184,10 @@ static void task_mirror(void *udata) {
 }
 
 static void task_conn(void *udata) {
-  struct conn_slot *s = udata;
-  ctl_serve(s->fd);
-  s->task = NULL;
-  s->fd   = -1;
+  struct conn_slot *slot = udata;
+  ctl_serve(slot->fd);
+  slot->task = NULL;
+  slot->fd   = -1;
 }
 
 static void conn_spawn(int fd) {
@@ -390,15 +389,15 @@ static int main_linkd(int argc, const char **argv) {
   }
   {
     int n = 0;
-    for (struct linkd_iface *c = ifaces_list(); c; c = c->next) n++;
+    for (struct linkd_iface *cur = ifaces_list(); cur; cur = cur->next) n++;
     log_info("main: loaded %d interfaces", n);
-    for (struct linkd_iface *c = ifaces_list(); c; c = c->next) {
+    for (struct linkd_iface *cur = ifaces_list(); cur; cur = cur->next) {
       log_info(
         "main: iface %s method %s auto %d addrs %s",
-        c->name,
-        c->method ? c->method : "(null)",
-        c->auto_flag,
-        c->addrs ? c->addrs->address : "(none)"
+        cur->name,
+        cur->method ? cur->method : "(null)",
+        cur->auto_flag,
+        cur->addrs ? cur->addrs->address : "(none)"
       );
     }
   }

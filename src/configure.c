@@ -513,9 +513,9 @@ int iface_configure(const char *ifname) {
     if (dhcp_start(ifname) != 0) log_error("configure: dhcp failed for %s", ifname);
   }
   if (!iface_method_is(iface, "manual")) {
-    for (struct iface_addr *a = iface->addrs; a; a = a->next) {
-      log_info("configure: addr %s dev %s", a->address, ifname);
-      rtnl_addr_add(ifname, a->address, a->netmask);
+    for (struct iface_addr *addr = iface->addrs; addr; addr = addr->next) {
+      log_info("configure: addr %s dev %s", addr->address, ifname);
+      rtnl_addr_add(ifname, addr->address, addr->netmask);
     }
   }
   if (iface->gateway) {
@@ -524,7 +524,7 @@ int iface_configure(const char *ifname) {
   }
   if (iface->mtu) rtnl_link_set_mtu(ifname, iface->mtu);
   if (iface->hwaddress) rtnl_link_set_hwaddr(ifname, iface->hwaddress);
-  // set before post-up: failure below keeps it (interfaces(5))
+  // set before post-up: post-up failure keeps link state (interfaces(5))
   iface_applied_set(ifname);
   if (run_phase(iface->post_up, iface, ifname, "post-up", "start") != 0) return 2;
   return 0;

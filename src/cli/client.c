@@ -16,8 +16,7 @@
 #define CLIENT_ID       1
 #define CLIENT_READ_MAX (64 * 1024)
 
-// no recv timeout: a long hook sequence (hundreds of stanzas) legitimately
-// outruns any fixed bound; a dead daemon closes the socket instead
+// no SO_RCVTIMEO: EOF on dead daemon ends the read
 static int connect_daemon(void) {
   struct sockaddr_un addr;
   int                fd;

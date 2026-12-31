@@ -19,17 +19,17 @@ static int down_one(const char *name) {
 }
 
 static JSON_Value *h_iface_down(const JSON_Value *params, int *err_code, const char **err_msg) {
-  const JSON_Object *o = params ? json_value_get_object(params) : NULL;
+  const JSON_Object *params_obj = params ? json_value_get_object(params) : NULL;
   const char        *name;
 
-  if (o && json_object_get_boolean(o, "all") == 1) {
+  if (params_obj && json_object_get_boolean(params_obj, "all") == 1) {
     // ifdown -a: applied set in insertion order; loopback included (observed
     // 0.8.37: -a takes lo down)
     iface_down_all();
     return NULL;
   }
 
-  name = o ? json_object_get_string(o, "iface") : NULL;
+  name = params_obj ? json_object_get_string(params_obj, "iface") : NULL;
   if (!name || !*name) {
     *err_code = -32602;
     *err_msg  = "iface or all required";
@@ -39,11 +39,11 @@ static JSON_Value *h_iface_down(const JSON_Value *params, int *err_code, const c
   case 0:
     return NULL;
   case 1: {
-    JSON_Value  *v = json_value_init_object();
-    JSON_Object *r = json_value_get_object(v);
-    json_object_set_string(r, "resultType", "complete");
-    json_object_set_string(r, "status", "not-configured");
-    return v;
+    JSON_Value  *result = json_value_init_object();
+    JSON_Object *obj    = json_value_get_object(result);
+    json_object_set_string(obj, "resultType", "complete");
+    json_object_set_string(obj, "status", "not-configured");
+    return result;
   }
   }
   *err_code = -32000;

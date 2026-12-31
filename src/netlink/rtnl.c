@@ -1759,10 +1759,10 @@ static void rta_via_to_text(struct rtattr *rta, char *out, size_t len, int *fami
   *family = (int)fam;
 }
 
-static int route_rec_from_msg(struct nlmsghdr *h, struct rtnl_route_rec *rec) {
-  struct rtmsg  *rtm = NLMSG_DATA(h);
+static int route_rec_from_msg(struct nlmsghdr *nlh, struct rtnl_route_rec *rec) {
+  struct rtmsg  *rtm = NLMSG_DATA(nlh);
   struct rtattr *tb[RTA_MAX + 1];
-  int            len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*rtm)));
+  int            len = (int)(nlh->nlmsg_len - NLMSG_LENGTH(sizeof(*rtm)));
   int            alen;
 
   memset(rec, 0, sizeof(*rec));
@@ -1846,20 +1846,20 @@ struct route_walk {
   int   single; // stop after the first route (route get)
 };
 
-static int route_walk_msg(struct nlmsghdr *h, void *ud) {
-  struct route_walk    *w = ud;
+static int route_walk_msg(struct nlmsghdr *nlh, void *ud) {
+  struct route_walk    *walk = ud;
   struct rtnl_route_rec rec;
-  int                   r;
+  int                   rc;
 
-  if (h->nlmsg_type != RTM_NEWROUTE) return 0;
-  if (route_rec_from_msg(h, &rec) != 0) {
+  if (nlh->nlmsg_type != RTM_NEWROUTE) return 0;
+  if (route_rec_from_msg(nlh, &rec) != 0) {
     free(rec.nh);
     return -1;
   }
-  r = w->cb(&rec, w->ud);
+  rc = walk->cb(&rec, walk->ud);
   free(rec.nh);
-  if (w->single) return r != 0 ? r : 1;
-  return r;
+  if (walk->single) return rc != 0 ? rc : 1;
+  return rc;
 }
 
 int rtnl_route_dump(int family, unsigned int table, int (*on_route)(const struct rtnl_route_rec *, void *), void *ud) {

@@ -130,14 +130,14 @@ int main(int argc, char **argv) {
   if (!lo->addrs)   { fprintf(stderr, "lo addrs missing\n"); return 1; }
 
   int addrc = 0;
-  for (struct iface_addr *a = lo->addrs; a; a = a->next) addrc++;
+  for (struct iface_addr *addr = lo->addrs; addr; addr = addr->next) addrc++;
   if (addrc < 2) { fprintf(stderr, "lo addrc %d expected 2 (IPv6 first-class)\n", addrc); return 1; }
 
   if (!br0)                { fprintf(stderr, "br0 not found\n"); return 1; }
   if (!br0->bridge_ports)  { fprintf(stderr, "br0 bridge-ports missing\n"); return 1; }
   int preups = 0, postups = 0;
-  for (struct iface_hook *h = br0->pre_up; h; h = h->next) preups++;
-  for (struct iface_hook *h = br0->post_up; h; h = h->next) postups++;
+  for (struct iface_hook *hook = br0->pre_up; hook; hook = hook->next) preups++;
+  for (struct iface_hook *hook = br0->post_up; hook; hook = hook->next) postups++;
   if (preups != 2) { fprintf(stderr, "br0 pre-up repeats collapsed: %d\n", preups); return 1; }
   if (postups != 2) { fprintf(stderr, "br0 up alias did not append to post-up: %d\n", postups); return 1; }
   // interfaces(5): lists keep file order
@@ -145,9 +145,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "br0 post-up order wrong: %s | %s\n", br0->post_up->cmd, br0->post_up->next->cmd); return 1;
   }
   int marker = 0;
-  for (struct iface_option *o = br0->options; o; o = o->next) {
-    if (!strcasecmp(o->name, "h2a-marker") && o->value && !strcmp(o->value, "yes")) marker = 1;
-    if (!strcasecmp(o->name, "totally-unknown")) marker |= 2;
+  for (struct iface_option *opt = br0->options; opt; opt = opt->next) {
+    if (!strcasecmp(opt->name, "h2a-marker") && opt->value && !strcmp(opt->value, "yes")) marker = 1;
+    if (!strcasecmp(opt->name, "totally-unknown")) marker |= 2;
   }
   if (marker != 3) { fprintf(stderr, "br0 options bag incomplete: %d\n", marker); return 1; }
 
@@ -164,10 +164,10 @@ int main(int argc, char **argv) {
   if (!bnd->bond_slaves || strcmp(bnd->bond_slaves, "s1 s2")) { fprintf(stderr, "bond-slaves wrong\n"); return 1; }
   if (bnd->bond_miimon != 100) { fprintf(stderr, "bond-miimon wrong\n"); return 1; }
   int bopts = 0, xmit = 0, lacp = 0;
-  for (struct iface_bond_opt *o = bnd->bond_opts; o; o = o->next) {
+  for (struct iface_bond_opt *entry = bnd->bond_opts; entry; entry = entry->next) {
     bopts++;
-    if (!strcmp(o->name, "xmit-hash-policy") && !strcmp(o->value, "layer3+4")) xmit = 1;
-    if (!strcmp(o->name, "lacp_rate") && !strcmp(o->value, "fast")) lacp = 1;
+    if (!strcmp(entry->name, "xmit-hash-policy") && !strcmp(entry->value, "layer3+4")) xmit = 1;
+    if (!strcmp(entry->name, "lacp_rate") && !strcmp(entry->value, "fast")) lacp = 1;
   }
   if (bopts != 2 || !xmit || !lacp) {
     fprintf(stderr, "bond remainder opts %d xmit %d lacp %d\n", bopts, xmit, lacp); return 1;

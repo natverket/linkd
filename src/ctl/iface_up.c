@@ -22,17 +22,17 @@ static int up_one(const char *name) {
 }
 
 static JSON_Value *h_iface_up(const JSON_Value *params, int *err_code, const char **err_msg) {
-  const JSON_Object *o = params ? json_value_get_object(params) : NULL;
+  const JSON_Object *params_obj = params ? json_value_get_object(params) : NULL;
   const char        *name;
   int                worst = 0;
 
-  if (o && json_object_get_boolean(o, "all") == 1) {
+  if (params_obj && json_object_get_boolean(params_obj, "all") == 1) {
     // ifup -a: every auto stanza in definition order; runs past failures,
     // overall status is the first error (ifup(8), observed 0.8.37)
-    for (struct linkd_iface *c = ifaces_list(); c; c = c->next) {
+    for (struct linkd_iface *cur = ifaces_list(); cur; cur = cur->next) {
       int rc;
-      if (!(c->auto_flag & IFACE_AUTO)) continue;
-      rc = up_one(c->name);
+      if (!(cur->auto_flag & IFACE_AUTO)) continue;
+      rc = up_one(cur->name);
       if (rc != 0 && worst == 0) worst = (rc == -2) ? 1 : rc;
     }
     if (worst != 0) {
@@ -43,7 +43,7 @@ static JSON_Value *h_iface_up(const JSON_Value *params, int *err_code, const cha
     return NULL;
   }
 
-  name = o ? json_object_get_string(o, "iface") : NULL;
+  name = params_obj ? json_object_get_string(params_obj, "iface") : NULL;
   if (!name || !*name) {
     *err_code = -32602;
     *err_msg  = "iface or all required";

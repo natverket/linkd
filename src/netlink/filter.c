@@ -16,20 +16,20 @@ static uint32_t *excluded;
 static size_t    excluded_n;
 static size_t    excluded_cap;
 
-static int u32_push(uint32_t **arr, size_t *n, size_t *cap, uint32_t val) {
-  if (*n == *cap) {
-    size_t    want  = *cap ? *cap * 2 : 16;
+static int u32_push(uint32_t **arr, size_t *count, size_t *capacity, uint32_t val) {
+  if (*count == *capacity) {
+    size_t    want  = *capacity ? *capacity * 2 : 16;
     uint32_t *grown = realloc(*arr, want * sizeof(*grown));
     if (!grown) return -1;
-    *arr = grown;
-    *cap = want;
+    *arr      = grown;
+    *capacity = want;
   }
-  (*arr)[(*n)++] = val;
+  (*arr)[(*count)++] = val;
   return 0;
 }
 
-static long find_u32(const uint32_t *arr, size_t n, uint32_t val) {
-  for (size_t i = 0; i < n; i++) {
+static long find_u32(const uint32_t *arr, size_t count, uint32_t val) {
+  for (size_t i = 0; i < count; i++) {
     if (arr[i] == val) return (long)i;
   }
   return -1;
