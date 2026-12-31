@@ -51,7 +51,8 @@ Tasks:
 - control task: awaits the unix listener; each accepted connection gets a
   handler task that answers JSON-RPC requests until the peer disconnects.
 - dhcp task: awaits a `SIGCHLD` self-pipe semaphore, matches exited pids to
-  interfaces, and applies the restart policy.
+  interfaces, and applies the restart policy. Restarted clients run on a parked
+  task each; a stop cancels it.
 - signal task: awaits the self-pipes for `SIGHUP`/`SIGINT`/`SIGTERM`; a stop
   signal removes the tasks, which unwinds `sched_main()`.
 
@@ -340,8 +341,12 @@ template, substituting `{{interface}}` per argv element. Spawn is triggered by
 the up event of an interface whose method is dhcp; teardown by the down event. A
 client must stay in the foreground so a stop can reach it; a detached client
 would keep renewing a lease on an interface meant to be down. A client that dies
-is noticed through the `SIGCHLD` self-pipe and reported at once, with a bounded
-restart backoff.
+is noticed through the `SIGCHLD` self-pipe and reported at once, then restarted
+with a bounded backoff: up to three restarts at 1 s, 2 s, 4 s; past that it
+gives up with one logged error and waits for the next up event. A client that
+lived 60 s or more resets the budget; a down/up cycle, `ifreload`, or interface
+reappearance starts a fresh client with the budget reset. A stop or a down
+event cancels a pending restart.
 
 The client's script applies the lease; the result enters the model through the
 mirror.

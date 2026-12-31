@@ -6,10 +6,10 @@
 // Spawns `dhcp_client`, {{interface}} substituted per argv element (no shell).
 // The client applies the lease; linkd only supervises.
 
-int  dhcp_start(const char *ifname); // idempotent; -1 -> ifup fails
-void dhcp_stop(const char *ifname);
+int  dhcp_start(const char *ifname); // idempotent; admin start cancels pending restarts
+void dhcp_stop(const char *ifname);  // kills client, cancels pending restarts
 void dhcp_stop_all(void);
-void dhcp_reap(void); // non-blocking; dead client logged
+void dhcp_reap(void); // non-blocking; dead clients logged, restarted to the bound
 
 struct sched_sem *dhcp_sem(void); // SIGCHLD wake
 

@@ -182,7 +182,9 @@ substitution is per element, so no shell ever sees the name.
 The command must stay in the foreground: `-f` for udhcpc and sdhcp, `-B` for
 dhcpcd. A client that forks leaves the supervisor holding a pid that has already
 exited, so a stop cannot reach it and the detached client keeps renewing a lease
-on an interface meant to be down. A client that dies is reported at once.
+on an interface meant to be down. A client that dies is reported at once and
+restarted with a bounded backoff (up to three restarts, 1s, 2s, 4s, then giving
+up until the interface is next brought up).
 
 linkd does not apply the lease. The client or its script does, and linkd
 observes the result through its view of kernel state. For udhcpc that script is

@@ -96,6 +96,7 @@ static void daemon_stop(void) {
   int i;
 
   dm.stop = 1;
+  dhcp_stop_all();
   sched_remove(dm.mirror);
   sched_remove(dm.control);
   sched_remove(dm.dhcp);

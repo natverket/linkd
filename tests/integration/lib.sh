@@ -192,17 +192,18 @@ vm_guest() {
   # vm_guest <<'EOF' - body EOF : compose /init from prologue + body
   {
     printf '%s\n' '#!/bin/sh'
-    printf '%s\n' 'exec 3>/dev/console'
     printf '%s\n' 'mount -t proc proc /proc'
     printf '%s\n' 'mount -t sysfs sys /sys'
     printf '%s\n' 'mount -t devtmpfs dev /dev 2>/dev/null || true'
+    # open after the mounts so fd 3 is the current console inode
+    printf '%s\n' 'exec 3>/dev/console'
     printf '%s\n' 'export PATH=/bin:/usr/bin:/sbin:/usr/sbin'
     printf '%s\n' 'export LD_LIBRARY_PATH=/usr/lib:/lib'
     printf '%s\n' 'fail=0'
     printf '%s\n' 'ok()   { echo "PASS: $*" >&3; }'
     printf '%s\n' 'ng()   { echo "FAIL: $*" >&3; fail=1; }'
     printf '%s\n' 'note() { echo "NOTE: $*" >&3; }'
-    printf '%s\n' 'vmexit() { echo "VM: done rc=$fail" >&3; exit 0; }'
+    printf '%s\n' 'vmexit() { echo "VM: done rc=$fail" >&3; echo "VM: done rc=$fail" >>/dev/console 2>/dev/null; exit 0; }'
     printf '%s\n' 'waitfor() { n=0; while [ $n -lt $2 ]; do eval "$1" && return 0; sleep 0.2; n=$((n+1)); done; return 1; }'
     while read -r m; do
       printf 'insmod /lib/mod/%s >/dev/console 2>&1 || echo "NOTE: insmod %s failed" >&3\n' "$m" "$m"

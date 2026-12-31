@@ -113,24 +113,62 @@ else
   note "arp: $(ip neigh show 2>/dev/null | head -2)"
 fi
 pidof udhcpc > /tmp/ud.pid && ok "client stays foreground-supervised" || ng "client not running"
+c1=$(grep -c 'dhcp: eth0: started' /var/log-linkd.txt)
+
+# bounded restart chain: kill -> armed warn -> respawn, attempts 1..3, then
+# exhausted; each client lives < 60 s so the budget must not reset
 kill "$(cat /tmp/ud.pid)"
-if waitfor 'grep -q "lease will not be renewed" /var/log-linkd.txt' 50; then
-  ok "killed client reaped via SIGCHLD and reported"
+if ! waitfor 'grep -q "restart 1 in 1s" /var/log-linkd.txt' 30; then
+  ng "restart 1 not armed"
+  note "post-kill: $(grep -E 'exited|restart|stopping|udhcpc:' /var/log-linkd.txt | tail -8 | tr '\n' '|')"
+  note "pids: $(pidof udhcpc) linkd: $(pidof linkd)"
 else
-  ng "no reap report"
+  ok "death reported, restart 1 armed at 1s"
 fi
+waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = "$((c1 + 1))" ]' 30 \
+  && ok "restart 1 respawned the client" || ng "no respawn after restart 1"
+c=$((c1 + 1))
+kill "$(pidof udhcpc)"
+waitfor 'grep -q "restart 2 in 2s" /var/log-linkd.txt' 30 \
+  && ok "restart 2 armed at 2s" || ng "restart 2 not armed"
+waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = "$((c + 1))" ]' 30 \
+  && ok "restart 2 respawned" || ng "no respawn after restart 2"
+c=$((c + 1))
+kill "$(pidof udhcpc)"
+waitfor 'grep -q "restart 3 in 4s" /var/log-linkd.txt' 30 \
+  && ok "restart 3 armed at 4s" || ng "restart 3 not armed"
+waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = "$((c + 1))" ]' 30 \
+  && ok "restart 3 respawned" || ng "no respawn after restart 3"
+c=$((c + 1))
+kill "$(pidof udhcpc)"
+waitfor 'grep -q "restarts exhausted, lease will not be renewed" /var/log-linkd.txt' 30 \
+  && ok "gives up after three restarts" || ng "no exhaustion report"
+sleep 6
+[ "$(grep -c 'dhcp: eth0: started' /var/log-linkd.txt)" = "$c" ] \
+  && ok "no spawns past the bound" || ng "spawned past exhaustion"
+
+# a down/up cycle restarts the client and resets the budget
 ifdown eth0
-if waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = 1 ]' 50; then ok "ifdown left no supervised client"; else ng "unexpected restart after ifdown"; fi
+waitfor '! ip -o link show eth0 | grep -q "UP,LOWER_UP"' 30 \
+  || ng "eth0 did not go down"
 ifup eth0
-if waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = 2 ]' 100; then
-  ok "up event respawns the client"
+if waitfor '[ "$(grep -c "dhcp: eth0: started" /var/log-linkd.txt)" = "$((c + 1))" ]' 100; then
+  ok "up cycle starts a client again after exhaustion"
 else
-  ng "no respawn on ifup"
+  ng "up cycle did not restart the client"
 fi
+kill "$(pidof udhcpc)"
+waitfor '[ "$(grep -c "restart 1 in 1s" /var/log-linkd.txt)" = 2 ]' 30 \
+  && ok "budget reset: fresh attempt sequence starts at 1s again" || ng "budget did not reset"
+
+# stop ends restarts: ifdown cancels the pending respawn and kills any live one
 ifdown eth0
-grep -q 'eth0: stopping pid' /var/log-linkd.txt \
-  && ok "down event stops the supervised client" || ng "no stop log on ifdown"
 if waitfor '! pidof udhcpc' 50; then ok "client process gone after ifdown"; else ng "client alive after ifdown"; fi
+c2=$(grep -c 'dhcp: eth0: started' /var/log-linkd.txt)
+sleep 6
+c3=$(grep -c 'dhcp: eth0: started' /var/log-linkd.txt)
+[ "$c3" = "$c2" ] \
+  && ok "ifdown ends the restart schedule" || ng "restart survived ifdown"
 vmexit
 EOF
 

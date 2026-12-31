@@ -30,8 +30,9 @@ iface swp-static inet static
     address 10.9.9.9/24
 EOF
 
-# An empty netns isolates daemon and clients. timeout 3 is shorter than the
-# 30 s mirror await deadline, so the reap must ride the SIGCHLD semaphore.
+# An empty netns isolates daemon and clients. The timeouts below are shorter
+# than the 30 s mirror await deadline, so reaps must ride the SIGCHLD
+# semaphore, not a resync.
 if unshare --user --map-root-user --net true 2>/dev/null; then
   in_ns() { unshare --user --map-root-user --net "$@"; }
 else
@@ -39,7 +40,9 @@ else
 fi
 
 run_linkd() {
-  in_ns timeout 3 env PATH="${T}/emptybin" DHCP_LOG="${T}/dhcp.log" \
+  # run_linkd <config> [timeout]
+  tmo=${2:-3}
+  in_ns timeout "${tmo}" env PATH="${T}/emptybin" DHCP_LOG="${T}/dhcp.log" \
     "${BIN}" --config "$1" --resync-interval 0 \
     >"${T}/linkd.log" 2>&1 || true
   cat "${T}/linkd.log"
@@ -52,7 +55,7 @@ dhcp_client ${FIXTURE} --dev {{interface}} --pair {{interface}}:{{interface}} --
 EOF
 
 : > "${T}/dhcp.log"
-run_linkd "${T}/render.cnf" >/dev/null
+run_linkd "${T}/render.cnf" 2 >/dev/null
 
 assert_file_contains "${T}/dhcp.log" "--dev swp-test" \
   "{{interface}} renders the interface name"
@@ -61,12 +64,16 @@ assert_file_contains "${T}/dhcp.log" "--pair swp-test:swp-test" \
 assert_file_contains "${T}/dhcp.log" "--literal plain" \
   "non-template arguments pass through"
 
+# window 2 s: initial spawn (~0.1 s) + restart 1 (~1.1 s); restart 2 (~3.1 s)
+# is out of reach, so two identical lines, one interface
 n=$(wc -l < "${T}/dhcp.log" | tr -d ' ')
+assert_eq "${n}" "2" "a dead client restarts once inside the window"
+n=$(sort -u "${T}/dhcp.log" | wc -l | tr -d ' ')
 assert_eq "${n}" "1" "only the dhcp interface spawns a client"
 
 out=$(cat "${T}/linkd.log")
-assert_contains "${out}" "lease will not be renewed" \
-  "a client that exits is reaped and reported"
+assert_contains "${out}" "restart 1 in 1s" \
+  "a client that exits is reaped, reported, and restart-armed"
 
 # --- nothing configured -----------------------------------------------------
 cat > "${T}/noclient.cnf" <<EOF
@@ -110,5 +117,38 @@ EOF
 out=$(run_linkd "${T}/missing.cnf")
 assert_contains "${out}" "not found or not executable" \
   "a configured client that does not exist fails loudly"
+
+# --- bounded restart sequence -------------------------------------------------
+# fixture dies at once: spawns at ~0.1/1.1/3.1/7.1 s, exhausted past attempt 3
+: > "${T}/dhcp.log"
+out=$(run_linkd "${T}/render.cnf" 10)
+for want in "restart 1 in 1s" "restart 2 in 2s" "restart 3 in 4s"; do
+  assert_contains "${out}" "${want}" "backoff step: ${want}"
+done
+assert_contains "${out}" "restarts exhausted, lease will not be renewed" \
+  "restarts stop after three and say so"
+n=$(wc -l < "${T}/dhcp.log" | tr -d ' ')
+assert_eq "${n}" "4" "one initial plus exactly three restart spawns"
+
+# --- a stop cancels a pending restart ------------------------------------------
+# first death (~0.15 s) arms restart 1 for ~1.15 s; TERM at 0.6 s must finish
+# the shutdown without waiting out that delay
+: > "${T}/dhcp.log"
+in_ns sh -c "
+  env PATH='${T}/emptybin' DHCP_LOG='${T}/dhcp.log' \
+    '${BIN}' --config '${T}/render.cnf' --resync-interval 0 \
+    >'${T}/linkd3.log' 2>&1 &
+  dpid=\$!
+  sleep 0.6
+  kill -TERM \$dpid
+  i=0
+  while kill -0 \$dpid 2>/dev/null && [ \$i -lt 30 ]; do sleep 0.1; i=\$((i + 1)); done
+  kill -0 \$dpid 2>/dev/null && echo STUCK || echo EXITED
+" > "${T}/stopmode" 2>&1
+grep -q "EXITED" "${T}/stopmode" \
+  || fail "daemon did not exit after TERM with a restart armed: $(cat "${T}/stopmode")"
+echo "PASS: TERM exits while a restart is pending (restart task removed)"
+n=$(grep -c 'dhcp: swp-test: started' "${T}/linkd3.log" | tr -d ' ')
+assert_eq "${n}" "1" "no restart spawn after stop"
 
 echo "==> test_dhcp done"
