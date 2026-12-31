@@ -9,7 +9,7 @@
 int  dhcp_start(const char *ifname); // idempotent; admin start cancels pending restarts
 void dhcp_stop(const char *ifname);  // kills client, cancels pending restarts
 void dhcp_stop_all(void);
-void dhcp_reap(void); // non-blocking; dead clients logged, restarted to the bound
+void dhcp_reap(void); // non-blocking; dead clients logged, restarts bounded 1s/2s/4s x3
 
 struct sched_sem *dhcp_sem(void); // SIGCHLD wake
 

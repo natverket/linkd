@@ -255,7 +255,7 @@ vm_start() {
   echo "$INTEG_PID" >> "$INTEG_WORK/.pids"
   INTEG_LOG=$work/console.log
   INTEG_QEMU_DIR=$work
-  # release: qmp.sock needs a moment
+  # boot: qmp.sock exists only after qemu machine-init binds it; wait before connecting
   i=0
   while [ ! -S "$work/qmp.sock" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 }
