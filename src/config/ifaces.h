@@ -40,13 +40,6 @@ struct iface_option {
 #define IFACE_AUTO    1 // auto|allow-auto class (ifup(8) -a)
 #define IFACE_HOTPLUG 2 // allow-hotplug class (ifup(8) -a)
 
-// `rename CUR=NEW` entry (interfaces(5) INTERFACE RENAMING)
-struct iface_rename {
-  char                *cur;
-  char                *newname;
-  struct iface_rename *next;
-};
-
 struct linkd_iface {
   char                *name;
   char                *method; // static|dhcp|loopback|manual; NULL = static
@@ -113,12 +106,11 @@ void ifaces_register(void);
 struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 
-struct linkd_iface        *ifaces_list(void);
-struct linkd_iface        *ifaces_find(const char *name);
-const struct iface_rename *ifaces_renames(void);
-void                       ifaces_free(void);
-struct linkd_iface        *ifaces_detach(void);
-void                       ifaces_free_list(struct linkd_iface *list);
-void                       ifaces_set_auto(const char *name, int flag);
+struct linkd_iface *ifaces_list(void);
+struct linkd_iface *ifaces_find(const char *name);
+void                ifaces_free(void);
+struct linkd_iface *ifaces_detach(void);
+void                ifaces_free_list(struct linkd_iface *list);
+void                ifaces_set_auto(const char *name, int flag);
 
 #endif // __LINKD_CONFIG_IFACES_H__
