@@ -497,6 +497,112 @@ static void iface_add_bond_opt(struct linkd_iface *iface, const char *name, cons
   *tail = entry;
 }
 
+static void iface_inherit_str(char **dst, const char *src) {
+  if (!src) return;
+  free(*dst);
+  *dst = strdup(src);
+}
+
+static void iface_inherit_addrs(struct iface_addr **dst, const struct iface_addr *src) {
+  struct iface_addr *head = NULL, **tail = &head;
+  for (const struct iface_addr *a = src; a; a = a->next) {
+    struct iface_addr *copy = calloc(1, sizeof(*copy));
+    copy->address           = strdup(a->address);
+    copy->netmask           = a->netmask ? strdup(a->netmask) : NULL;
+    *tail                   = copy;
+    tail                    = &copy->next;
+  }
+  if (!head) return;
+  *tail = *dst;
+  *dst  = head;
+}
+
+static void iface_inherit_hooks(struct iface_hook **dst, const struct iface_hook *src) {
+  struct iface_hook *head = NULL, **tail = &head;
+  for (const struct iface_hook *h = src; h; h = h->next) {
+    struct iface_hook *copy = calloc(1, sizeof(*copy));
+    copy->next              = NULL;
+    copy->cmd               = strdup(h->cmd);
+    *tail                   = copy;
+    tail                    = &copy->next;
+  }
+  if (!head) return;
+  *tail = *dst;
+  *dst  = head;
+}
+
+static void iface_inherit_options(struct iface_option **dst, const struct iface_option *src) {
+  struct iface_option *head = NULL, **tail = &head;
+  for (const struct iface_option *o = src; o; o = o->next) {
+    struct iface_option *copy = calloc(1, sizeof(*copy));
+    copy->name                = strdup(o->name);
+    copy->value               = strdup(o->value);
+    *tail                     = copy;
+    tail                      = &copy->next;
+  }
+  if (!head) return;
+  *tail = *dst;
+  *dst  = head;
+}
+
+static void iface_inherit_bond_opts(struct iface_bond_opt **dst, const struct iface_bond_opt *src) {
+  struct iface_bond_opt *head = NULL, **tail = &head;
+  for (const struct iface_bond_opt *o = src; o; o = o->next) {
+    struct iface_bond_opt *copy = calloc(1, sizeof(*copy));
+    copy->name                  = strdup(o->name);
+    copy->value                 = strdup(o->value);
+    *tail                       = copy;
+    tail                        = &copy->next;
+  }
+  if (!head) return;
+  *tail = *dst;
+  *dst  = head;
+}
+
+/* parent first; get_var takes first entry (ifupdown 0.8.37 config.c) */
+static void iface_inherit_apply(struct linkd_iface *child, const struct linkd_iface *parent) {
+  iface_inherit_addrs(&child->addrs, parent->addrs);
+  iface_inherit_hooks(&child->pre_up, parent->pre_up);
+  iface_inherit_hooks(&child->post_up, parent->post_up);
+  iface_inherit_hooks(&child->pre_down, parent->pre_down);
+  iface_inherit_hooks(&child->post_down, parent->post_down);
+  iface_inherit_options(&child->options, parent->options);
+  iface_inherit_bond_opts(&child->bond_opts, parent->bond_opts);
+
+  iface_inherit_str(&child->gateway, parent->gateway);
+  iface_inherit_str(&child->broadcast, parent->broadcast);
+  iface_inherit_str(&child->hwaddress, parent->hwaddress);
+  iface_inherit_str(&child->vlan_raw_device, parent->vlan_raw_device);
+  iface_inherit_str(&child->bridge_ports, parent->bridge_ports);
+  iface_inherit_str(&child->bridge_stp, parent->bridge_stp);
+  iface_inherit_str(&child->vrf_master, parent->vrf_master);
+  iface_inherit_str(&child->bond_mode, parent->bond_mode);
+  iface_inherit_str(&child->bond_slaves, parent->bond_slaves);
+  iface_inherit_str(&child->bond_primary, parent->bond_primary);
+  iface_inherit_str(&child->bond_master, parent->bond_master);
+  iface_inherit_str(&child->link_type, parent->link_type);
+  iface_inherit_str(&child->vxlan_local, parent->vxlan_local);
+  iface_inherit_str(&child->vxlan_group, parent->vxlan_group);
+  iface_inherit_str(&child->vxlan_physdev, parent->vxlan_physdev);
+
+  if (parent->mtu) child->mtu = parent->mtu;
+  if (parent->vlan_id >= 0) child->vlan_id = parent->vlan_id;
+  if (parent->bridge_vlan_aware >= 0) child->bridge_vlan_aware = parent->bridge_vlan_aware;
+  if (parent->vrf_table >= 0) child->vrf_table = parent->vrf_table;
+  if (parent->bond_miimon >= 0) child->bond_miimon = parent->bond_miimon;
+  if (parent->vxlan_id >= 0) child->vxlan_id = parent->vxlan_id;
+  if (parent->vxlan_group_mcast >= 0) child->vxlan_group_mcast = parent->vxlan_group_mcast;
+  if (parent->vxlan_port) child->vxlan_port = parent->vxlan_port;
+  if (parent->vxlan_learning >= 0) child->vxlan_learning = parent->vxlan_learning;
+  if (parent->vxlan_ttl >= 0) child->vxlan_ttl = parent->vxlan_ttl;
+  if (parent->vxlan_tos >= 0) child->vxlan_tos = parent->vxlan_tos;
+  if (parent->vxlan_ageing) child->vxlan_ageing = parent->vxlan_ageing;
+  if (parent->vxlan_udp_csum >= 0) child->vxlan_udp_csum = parent->vxlan_udp_csum;
+
+  if (!child->family && parent->family) child->family = strdup(parent->family);
+  if (!child->method && parent->method) child->method = strdup(parent->method);
+}
+
 // auto <if>...; allow-hotplug sets IFACE_HOTPLUG (ifup(8) classes)
 struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
   (void)fd;
@@ -510,36 +616,63 @@ struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *
   return NULL; // dir: registry-owned
 }
 
-// `iface <name> [inet|inet6 <method>]`
+// iface <name> [inet|inet6 [method]] [inherits <template>] (ifupdown 0.8.37 config.c)
 struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
-  struct linkd_iface   *iface;
-  struct cnf_directive *sub = NULL;
+  struct linkd_iface       *iface;
+  struct cnf_directive     *sub    = NULL;
+  const struct linkd_iface *parent = NULL;
   (void)udata_reg;
   (void)udata_parse;
 
-  if (dir->argc < 1 || dir->argc > 3) {
+  if (dir->argc < 1) {
     cfg_error("`iface` directive: expected `iface <name>` or `iface <name> inet <method>`");
     goto fail;
   }
 
-  const char *name   = dir->argv[0];
-  const char *family = NULL;
-  const char *method = NULL;
+  const char *name    = dir->argv[0];
+  const char *family  = NULL;
+  const char *method  = NULL;
+  const char *inherit = NULL;
+  size_t      pos     = 1;
 
-  if (dir->argc == 1) {
-    // bare form: static, no family
-    method = "static";
-  } else if (dir->argc == 3) {
-    // `inet|inet6 <method>` form
-    family = dir->argv[1];
-    method = dir->argv[2];
-    if (strcasecmp(family, "inet") && strcasecmp(family, "inet6")) {
-      cfg_error("`iface %s` unknown family: %s (expected inet/inet6)", name, family);
+  if (pos < dir->argc && (!strcasecmp(dir->argv[pos], "inet") || !strcasecmp(dir->argv[pos], "inet6"))) {
+    family = dir->argv[pos];
+    pos++;
+  }
+  if (family && pos < dir->argc && strcasecmp(dir->argv[pos], "inherits")) {
+    method = dir->argv[pos];
+    pos++;
+  }
+  if (pos < dir->argc) {
+    if (strcasecmp(dir->argv[pos], "inherits")) {
+      cfg_error("`iface %s`: extra parameter on the iface line: %s", name, dir->argv[pos]);
       goto fail;
     }
-  } else {
-    cfg_error("`iface` directive: expected `iface <name>` or `iface <name> inet <method>`");
+    if (pos + 1 >= dir->argc) {
+      cfg_error("`iface %s`: inherits keyword is missing a parameter", name);
+      goto fail;
+    }
+    inherit = dir->argv[pos + 1];
+    pos += 2;
+    if (pos != dir->argc) {
+      cfg_error("`iface %s`: extra parameter on the iface line: %s", name, dir->argv[pos]);
+      goto fail;
+    }
+  }
+  if (family && !method && !inherit) {
+    cfg_error("`iface %s`: no method and no inherits keyword specified", name);
     goto fail;
+  }
+  if (dir->argc == 1) { // bare form: static, no family
+    method = "static";
+  }
+
+  if (inherit) {
+    parent = ifaces_find(inherit);
+    if (!parent || !parent->method) {
+      cfg_error("`iface %s`: unknown iface to inherit from: %s", name, inherit);
+      goto fail;
+    }
   }
 
   // reuse `auto` placeholder; full stanzas get separate nodes
@@ -581,13 +714,17 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
 
   for (;;) {
     sub = cnf_directive_read(fd);
-    if (!sub) return NULL; // NULL: EOF (cnf_errno 0) or error; end stanza
+    if (!sub) { // NULL: EOF (cnf_errno 0) or error; end stanza
+      if (parent) iface_inherit_apply(iface, parent);
+      return NULL;
+    }
 
     // stanza boundary: top-level keywords end it (interfaces(5) FILE FORMAT)
     if (!strcasecmp(sub->name, "auto") || !strcasecmp(sub->name, "allow-auto") ||
         !strcasecmp(sub->name, "allow-hotplug") || !strcasecmp(sub->name, "iface") ||
         !strcasecmp(sub->name, "mapping") || !strcasecmp(sub->name, "source") ||
         !strcasecmp(sub->name, "source-directory") || !strcasecmp(sub->name, "rename")) {
+      if (parent) iface_inherit_apply(iface, parent);
       return sub; // registry re-dispatch; no free
     }
 

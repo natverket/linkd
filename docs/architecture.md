@@ -136,6 +136,17 @@ surface under that rule.
   `pre-down`, `post-down`, `up`, `down`.
 - Dot notation implies a VLAN: `eth0.100` gets `vlan_id 100` without an explicit
   `vlan-raw-device`.
+- `iface <name> [inet|inet6 [method]] inherits <template>` extends an earlier
+  stanza (interface templates, interfaces(5)). The template must be a stanza
+  that appears before the stanza inheriting from it; an unknown or not yet
+  defined name is a parse error. The parent's options occupy the merged list
+  first, as in ifupdown 0.8.37 (config.c `copy_variables`): repeated options
+  (`address` lines, hooks, `IF_*` env entries) then apply in parent-then-child
+  order, and options consumed once (`mtu`, `hwaddress`, the `vxlan-*` and
+  `bond-*` scalars) take the parent's value where both set the same option.
+  `family` and `method` fall back to the parent only where the child iface
+  line leaves them unset. A template is otherwise an ordinary stanza: if its
+  name matches a real interface it is applied like any other.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
   creates it through the kernel when the interface comes up, from the same
   attributes `ip link add type vxlan` takes (see `docs/ip-command.md`): VNI

@@ -77,6 +77,21 @@ iface dummy0
 auto br9
 iface br9
     address 10.50.0.1/24
+
+iface tmplt inet static
+    mtu 1450
+    hwaddress 02:aa:bb:cc:dd:ee
+    address 10.77.0.1/24
+    pre-up echo T
+    h2a-mark tmpl!value
+
+iface inh1 inherits tmplt
+    address 10.77.1.1/24
+    mtu 9000
+    pre-up echo C
+
+iface inh2 inet inherits tmplt
+    hwaddress 02:11:22:33:44:55
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -216,6 +231,26 @@ int main(int argc, char **argv) {
   }
 
   struct linkd_iface *dm = ifaces_find("dummy0");
+
+  struct linkd_iface *i1 = ifaces_find("inh1");
+  if (!i1) { fprintf(stderr, "inh1 missing\n"); return 1; }
+  if (!i1->family || strcmp(i1->family, "inet")) { fprintf(stderr, "inherits family fallback wrong\n"); return 1; }
+  if (i1->mtu != 1450) { fprintf(stderr, "inherits parent-wins scalar wrong\n"); return 1; }
+  if (!i1->hwaddress || strcmp(i1->hwaddress, "02:aa:bb:cc:dd:ee")) { fprintf(stderr, "inherits hwaddress wrong\n"); return 1; }
+  if (!i1->addrs || strcmp(i1->addrs->address, "10.77.0.1/24") ||
+      !i1->addrs->next || strcmp(i1->addrs->next->address, "10.77.1.1/24")) {
+    fprintf(stderr, "inherits address order parent-first wrong\n"); return 1;
+  }
+  if (!i1->pre_up || strcmp(i1->pre_up->cmd, "echo T") ||
+      !i1->pre_up->next || strcmp(i1->pre_up->next->cmd, "echo C")) {
+    fprintf(stderr, "inherits hook order parent-first wrong\n"); return 1;
+  }
+  if (!i1->options || strcmp(i1->options->name, "mtu") || strcmp(i1->options->value, "1450")) {
+    fprintf(stderr, "inherits bag parent-first wrong\n"); return 1;
+  }
+  struct linkd_iface *i2 = ifaces_find("inh2");
+  if (!i2 || !i2->method || strcmp(i2->method, "static")) { fprintf(stderr, "inherits method fallback wrong\n"); return 1; }
+  if (!i2->hwaddress || strcmp(i2->hwaddress, "02:aa:bb:cc:dd:ee")) { fprintf(stderr, "inherits hwaddress parent-wins wrong\n"); return 1; }
   if (!dm || !iface_is_dummy(dm) || !iface_owns_device(dm) || iface_is_bridge(dm)) {
     fprintf(stderr, "dummy0 missing or not a dummy kind device\n"); return 1;
   }
@@ -423,6 +458,19 @@ printf 'iface vxc\n    vxlan-ageing 5000\n' | \
 # mcastgrp alone parses
 printf 'iface vxd\n    vxlan-mcastgrp 239.1.1.1\n' | \
   parse_case_ok vxlan-mcastgrp
+
+# --- inherits (ifupdown 0.8.37 config.c) ---
+# template must be an earlier stanza
+printf 'iface gg inet static\n    mtu 1400\niface hh inet static inherits gg\n' | \
+  parse_case_ok inherits-backward
+printf 'iface ic inherits zz\niface zz inet static\n' | \
+  parse_case inherits-fwd "unknown iface to inherit from" fail
+# inherits without a parameter (config.c "keyword is missing a parameter")
+printf 'iface id inherits\n' | \
+  parse_case inherits-noarg "missing a parameter" fail
+# auto stub is not a template: no stanza defined yet
+printf 'auto ie\niface ff inherits ie\n' | \
+  parse_case inherits-stub "unknown iface to inherit from" fail
 
 # --- link-type (ifupdown2 link addon) ---
 printf 'iface lt1\n    link-type bridge\n' | \
