@@ -518,6 +518,19 @@ printf 'rename =x\n' | \
 printf 'rename a=\n' | \
   parse_case rename-nonew "rename" fail
 
+# --- misplaced/unknown keywords ---
+# fatal upstream too: config.c read_interfaces_defn "misplaced option"
+printf 'mtu 1500\niface ma\n    address 10.0.0.1/24\n' | \
+  parse_case misplaced-option "Unknown directive" fail
+# logwire: Cumulus-lineage keyword, absent from Debian ifupdown 0.8.41
+printf 'logwire eth0\niface mb\n    address 10.0.0.2/24\n' | \
+  parse_case unknown-keyword-logwire "Unknown directive" fail
+# mapping/map/script: shell map scripts, rejected loudly
+printf 'mapping eth0\n    script /usr/bin/true\n    map mylan inet static\n' | \
+  parse_case mapping-reject "not supported" fail
+printf 'script /usr/bin/true\n' | \
+  parse_case script-reject "Unknown directive" fail
+
 # --- link-type (ifupdown2 link addon) ---
 printf 'iface lt1\n    link-type bridge\n' | \
   parse_case link-type-kind "expects \`dummy\`" fail

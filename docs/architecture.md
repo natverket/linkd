@@ -173,6 +173,13 @@ surface under that rule.
   does not have; stanza hooks are unaffected, as upstream. The Cumulus-lineage
   keyword `logwire` is not Debian ifupdown and is rejected as an unknown
   keyword.
+- Unknown and misplaced top-level keywords are a fatal parse error, as
+  upstream (ifupdown 0.8.41 config.c read_interfaces_defn: a non-keyword
+  first word outside a stanza is a "misplaced option" and fails the load).
+  `mapping` stanzas and their `script`/`map`/`weight`/`regex` bodies are
+  rejected loudly: shell map scripts have no linkd equivalent (`mapping`
+  names the reason; the bodies fail as unknown keywords). `source` and
+  `source-directory` load files as upstream does.
 - Repeating an option within a stanza: ifupdown 0.8.41 (config.c:744-757)
   joins duplicates of a non-hook option into one value separated by newlines
   (consumers see the first line; hook options stay one command per

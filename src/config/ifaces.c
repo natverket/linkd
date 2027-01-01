@@ -680,6 +680,17 @@ struct cnf_directive *cfg_parse_no_scripts(FILE *fd, struct cnf_directive *dir, 
   return NULL; // dir: registry-owned
 }
 
+// `mapping` stanzas: shell map scripts; rejected loudly, no linkd equivalent
+// (interfaces(5) MAPPINGS; upstream config.c MAPPING state)
+struct cnf_directive *cfg_parse_mapping(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)dir;
+  (void)udata_reg;
+  (void)udata_parse;
+  cfg_error("`mapping` stanzas are not supported in linkd (shell map scripts)");
+  return NULL; // dir: registry-owned
+}
+
 // `rename CUR=NEW ...` (interfaces(5) INTERFACE RENAMING; ifupdown 0.8.41
 // main.c do_rename: applied when ifup is called)
 struct cnf_directive *cfg_parse_rename(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
@@ -1069,6 +1080,7 @@ void ifaces_register(void) {
   cfg_register_directive(ns, "allow-hotplug", cfg_parse_auto);
   cfg_register_directive(ns, "iface", cfg_parse_iface);
   cfg_register_directive(ns, "rename", cfg_parse_rename);
+  cfg_register_directive(ns, "mapping", cfg_parse_mapping);
   cfg_register_directive(ns, "no-auto-down", cfg_parse_no_auto_down);
   cfg_register_directive(ns, "no-scripts", cfg_parse_no_scripts);
 }
