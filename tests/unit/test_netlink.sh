@@ -86,4 +86,40 @@ assert_path_exists "${SRC}/ctl/registry.c" "ctl registry present"
 assert_path_exists "${SRC}/ctl/reload.c" "reload method present"
 echo "PASS: methods dispatch through ctl/registry, not a switch in ctl.c"
 
+# --- family-length helper (dynamic asserts) ---------------------------------
+BUILD_DIR=$(ensure_built "${ROOT}")
+OBJT=$(mktemp -d)
+trap 'rm -rf "${OBJT}"' EXIT
+cat > "${OBJT}/test_famlen.c" <<'C'
+#include <stdio.h>
+#include <sys/socket.h>
+#include "netlink/rtnl.h"
+int main(void) {
+  if (rtnl_addr_family_len(AF_INET) != 4) { puts("AF_INET len wrong"); return 1; }
+  if (rtnl_addr_family_len(AF_INET6) != 16) { puts("AF_INET6 len wrong"); return 1; }
+  if (rtnl_addr_family_len(AF_MPLS) != -1) { puts("AF_MPLS must be -1"); return 1; }
+  if (rtnl_addr_family_len(AF_DECnet) != -1) { puts("AF_DECnet must be -1"); return 1; }
+  if (rtnl_addr_family_len(AF_UNSPEC) != -1) { puts("AF_UNSPEC must be -1"); return 1; }
+  puts("famlen ok");
+  return 0;
+}
+C
+if cc -I"${ROOT}/src" -I"${BUILD_DIR}/lib/.dep/include" -I"${BUILD_DIR}" \
+  "${OBJT}/test_famlen.c" "${BUILD_DIR}/src/netlink/rtnl.o" \
+  "${BUILD_DIR}/lib/rxi/log/src/log.o" -o "${OBJT}/test_famlen" 2>"${OBJT}/cc.err"; then
+  "${OBJT}/test_famlen" >/dev/null \
+    && echo "PASS: rtnl_addr_family_len maps inet/inet6, rejects foreign families" \
+    || { echo "FAIL: rtnl_addr_family_len asserts" >&2; exit 1; }
+else
+  echo "FAIL: famlen harness compile" >&2; cat "${OBJT}/cc.err" >&2; exit 1
+fi
+
+# --- no bare family->length ternary (rtnl_addr_family_len owns the mapping) --
+if grep -rn 'AF_INET[^;]*? *4 *:' "${SRC}" | grep -v 'case AF_INET' >/dev/null 2>&1; then
+  echo "FAIL: bare family->length ternary returned:" >&2
+  grep -rn 'AF_INET[^;]*? *4 *:' "${SRC}" >&2
+  exit 1
+fi
+echo "PASS: no bare family->length ternary in src"
+
 echo "==> test_netlink done"

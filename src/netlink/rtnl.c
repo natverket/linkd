@@ -281,6 +281,19 @@ static int parse_addr(const char *address, const char *netmask, int *family, uns
   return -1;
 }
 
+// routable address byte count; other families are handled nowhere in this
+// builder (iproute2 dispatches per family: ipaddress.c, route.c)
+int rtnl_addr_family_len(int family) {
+  switch (family) {
+  case AF_INET:
+    return 4;
+  case AF_INET6:
+    return 16;
+  default:
+    return -1;
+  }
+}
+
 int rtnl_addr_add(const char *ifname, const char *address, const char *netmask) {
   unsigned ifindex = if_nametoindex(ifname);
   if (!ifindex) {
@@ -306,7 +319,11 @@ int rtnl_addr_add(const char *ifname, const char *address, const char *netmask) 
   ifa->ifa_flags     = 0;
   ifa->ifa_scope     = 0;
   ifa->ifa_index     = ifindex;
-  int alen           = (family == AF_INET) ? 4 : 16;
+  int alen           = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   addattr_l(nh, sizeof(buf), IFA_LOCAL, addr, alen);
   addattr_l(nh, sizeof(buf), IFA_ADDRESS, addr, alen);
   int rc = rtnl_talk(nh);
@@ -334,7 +351,11 @@ int rtnl_addr_del(const char *ifname, const char *address, const char *netmask) 
   ifa->ifa_family    = family;
   ifa->ifa_prefixlen = prefixlen;
   ifa->ifa_index     = ifindex;
-  int alen           = (family == AF_INET) ? 4 : 16;
+  int alen           = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   addattr_l(nh, sizeof(buf), IFA_LOCAL, addr, alen);
   return rtnl_talk(nh);
 }
@@ -362,7 +383,11 @@ int rtnl_route_add_default(const char *gateway, const char *ifname) {
   rtm->rtm_protocol = RTPROT_BOOT;
   rtm->rtm_scope    = RT_SCOPE_UNIVERSE;
   rtm->rtm_type     = RTN_UNICAST;
-  int alen          = (family == AF_INET) ? 4 : 16;
+  int alen          = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   addattr_l(nh, sizeof(buf), RTA_GATEWAY, gw, alen);
   if (ifname) {
     unsigned ifindex = if_nametoindex(ifname);
@@ -387,7 +412,11 @@ int rtnl_route_del_default(const char *gateway, const char *ifname) {
   rtm->rtm_family  = family;
   rtm->rtm_dst_len = 0;
   rtm->rtm_table   = RT_TABLE_MAIN;
-  int alen         = (family == AF_INET) ? 4 : 16;
+  int alen         = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   addattr_l(nh, sizeof(buf), RTA_GATEWAY, gw, alen);
   if (ifname) {
     unsigned ifindex = if_nametoindex(ifname);
@@ -1374,7 +1403,11 @@ int rtnl_addr_add_ex(const char *ifname, const char *address, const char *label,
     errno = EINVAL;
     return -1;
   }
-  alen = family == AF_INET ? 4 : 16;
+  alen = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   memset(buf, 0, sizeof(buf));
   nh->nlmsg_len      = NLMSG_LENGTH(sizeof(*ifa));
   nh->nlmsg_type     = RTM_NEWADDR;
@@ -1407,7 +1440,11 @@ int rtnl_addr_del_ex(const char *ifname, const char *address) {
     errno = EINVAL;
     return -1;
   }
-  alen = family == AF_INET ? 4 : 16;
+  alen = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   memset(buf, 0, sizeof(buf));
   nh->nlmsg_len      = NLMSG_LENGTH(sizeof(*ifa));
   nh->nlmsg_type     = RTM_DELADDR;
@@ -1437,7 +1474,7 @@ static void addr_rec_from_msg(struct nlmsghdr *h, struct rtnl_addr_rec *rec) {
   rec->scope     = ifa->ifa_scope;
   rec->flags     = ifa->ifa_flags;
   rec->ifindex   = ifa->ifa_index;
-  alen           = rec->family == AF_INET ? 4 : 16;
+  if ((alen = rtnl_addr_family_len(rec->family)) < 0) return; // foreign family: empty rec, walker skips
   if (tb[IFA_FLAGS] && RTA_PAYLOAD(tb[IFA_FLAGS]) >= (int)sizeof(rec->flags))
     memcpy(&rec->flags, RTA_DATA(tb[IFA_FLAGS]), sizeof(rec->flags));
   local = tb[IFA_LOCAL] ? RTA_DATA(tb[IFA_LOCAL]) : (tb[IFA_ADDRESS] ? RTA_DATA(tb[IFA_ADDRESS]) : NULL);
@@ -1515,7 +1552,11 @@ static int flush_on_addr(const struct rtnl_addr_rec *rec, void *ud) {
 
   if (rec->ifindex != fc->ifindex) return 0;
   if (parse_addr(rec->local, NULL, &family, addr, &prefixlen) != 0) return -1;
-  alen = family == AF_INET ? 4 : 16;
+  alen = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   memset(buf, 0, sizeof(buf));
   nh->nlmsg_len      = NLMSG_LENGTH(sizeof(*ifa));
   nh->nlmsg_type     = RTM_DELADDR;
@@ -1623,7 +1664,11 @@ static int route_multipath_attr(struct nlmsghdr *nh, int maxlen, const struct rt
         errno = EINVAL;
         return -1;
       }
-      alen = af == AF_INET ? 4 : 16;
+      alen = rtnl_addr_family_len(af);
+      if (alen < 0) {
+        errno = EAFNOSUPPORT;
+        return -1;
+      }
       if (af == fam) {
         struct rtattr *a = (struct rtattr *)(((char *)rtnh) + RTA_ALIGN(rtnh->rtnh_len));
         a->rta_type      = RTA_GATEWAY;
@@ -1662,7 +1707,11 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
     errno = EAFNOSUPPORT;
     return -1;
   }
-  alen = family == AF_INET ? 4 : 16;
+  alen = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
 
   if (req->dst && req->dst[0] && strcmp(req->dst, "default")) {
     if (parse_addr(req->dst, NULL, &f, dst, &pl) != 0 || f != family) {
@@ -1723,8 +1772,12 @@ int rtnl_route_modify(int cmd, int flags, const struct rtnl_route_req *req) {
   } else {
     if (req->via && via_via) {
       unsigned short vf   = (unsigned short)vfam;
-      int            vlen = vfam == AF_INET ? 4 : 16;
-      char           vb[2 + 16];
+      int            vlen = rtnl_addr_family_len(vfam);
+      if (vlen < 0) {
+        errno = EAFNOSUPPORT;
+        return -1;
+      }
+      char vb[2 + 16];
       memcpy(vb, &vf, sizeof(vf));
       memcpy(vb + 2, gw, (size_t)vlen);
       addattr_l(nh, sizeof(buf), RTA_VIA, vb, vlen + 2);
@@ -1784,7 +1837,8 @@ static int route_rec_from_msg(struct nlmsghdr *nlh, struct rtnl_route_rec *rec) 
   rec->dst_len = rtm->rtm_dst_len;
   rec->src_len = rtm->rtm_src_len;
   rec->table   = route_table_of_msg(rtm, tb);
-  alen         = rec->family == AF_INET ? 4 : rec->family == AF_INET6 ? 16 : 0;
+  alen         = rtnl_addr_family_len(rec->family);
+  if (alen < 0) alen = 0; // dump record: unknown family renders no addresses
 
   if (alen) {
     if (tb[RTA_DST]) addr_to_text(rec->family, RTA_DATA(tb[RTA_DST]), rec->dst, sizeof(rec->dst));
@@ -1926,7 +1980,11 @@ int rtnl_route_get(
     return -1;
   }
   family = f;
-  alen   = family == AF_INET ? 4 : 16;
+  alen   = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
 
   memset(buf, 0, sizeof(buf));
   nh->nlmsg_len    = NLMSG_LENGTH(sizeof(*rtm));
@@ -2036,7 +2094,11 @@ int rtnl_neigh_modify(int cmd, int flags, const char *dev, const char *dst, cons
     errno = EINVAL;
     return -1;
   }
-  alen    = f == AF_INET ? 4 : 16;
+  alen = rtnl_addr_family_len(f);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
   ifindex = if_nametoindex(dev);
   if (!ifindex) return -1;
   if (lladdr && lladdr_parse(lladdr, lbytes, sizeof(lbytes), &llen) != 0) {
@@ -2078,7 +2140,8 @@ static void rule_rec_from_msg(struct nlmsghdr *h, struct rtnl_rule_rec *rec) {
   rec->src_len = frh->src_len;
   rec->dst_len = frh->dst_len;
   rec->table   = frh->table;
-  alen         = rec->family == AF_INET ? 4 : rec->family == AF_INET6 ? 16 : 0;
+  alen         = rtnl_addr_family_len(rec->family);
+  if (alen < 0) alen = 0; // dump record: unknown family renders no addresses
   if (alen && tb[FRA_SRC]) addr_to_text(rec->family, RTA_DATA(tb[FRA_SRC]), rec->src, sizeof(rec->src));
   if (alen && tb[FRA_DST]) addr_to_text(rec->family, RTA_DATA(tb[FRA_DST]), rec->dst, sizeof(rec->dst));
   if (tb[FRA_PRIORITY] && RTA_PAYLOAD(tb[FRA_PRIORITY]) >= 4) memcpy(&rec->priority, RTA_DATA(tb[FRA_PRIORITY]), 4);
@@ -2161,13 +2224,17 @@ static int rule_add_prefix(
     errno = EINVAL;
     return -1;
   }
-  if (pl < 0 || pl > (family == AF_INET ? 32 : 128)) {
+  alen = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
+  if (pl < 0 || pl > alen * 8) {
     errno = EINVAL;
     return -1;
   }
   if (pl > 0) {
     // kernel wants the full address bytes, mask lives in frh
-    alen = family == AF_INET ? 4 : 16;
     if (addattr_l(nh, maxlen, type, bytebuf, alen) != 0) return -1;
   }
   *len_out = (unsigned char)pl;

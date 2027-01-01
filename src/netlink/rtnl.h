@@ -75,6 +75,9 @@ int rtnl_links_query(int (*on_link)(const struct rtnl_link_info *info, void *ud)
 
 // --- tool paths (ip, route): strict acks, kernel errno on NAK incl. EEXIST ---
 
+// routable address byte count; -1 for families this builder does not handle
+int rtnl_addr_family_len(int family);
+
 int rtnl_link_set_name(const char *ifname, const char *newname);
 
 // "address[/prefixlen]" form; label/scope NULL/negative leave kernel defaults
