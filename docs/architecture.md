@@ -140,13 +140,19 @@ surface under that rule.
   stanza (interface templates, interfaces(5)). The template must be a stanza
   that appears before the stanza inheriting from it; an unknown or not yet
   defined name is a parse error. The parent's options occupy the merged list
-  first, as in ifupdown 0.8.37 (config.c `copy_variables`): repeated options
-  (`address` lines, hooks, `IF_*` env entries) then apply in parent-then-child
-  order, and options consumed once (`mtu`, `hwaddress`, the `vxlan-*` and
-  `bond-*` scalars) take the parent's value where both set the same option.
-  `family` and `method` fall back to the parent only where the child iface
-  line leaves them unset. A template is otherwise an ordinary stanza: if its
-  name matches a real interface it is applied like any other.
+  first, as in ifupdown 0.8.41 (config.c `copy_variables`, execute.c
+  `get_var`): repeated options (`address` lines, hooks, `IF_*` env entries)
+  then apply in parent-then-child order, and options consumed once (`mtu`,
+  `hwaddress`, the `vxlan-*` and `bond-*` scalars) take the parent's value
+  where both set the same option. This makes a template strong, not a weak
+  default: a child option duplicating a parent option is shadowed and unused.
+  A parent option with an empty value shadows a set child value as an unset
+  option (get_var returns the first entry's NULL); in linkd typed options
+  without their argument are a parse error instead, so only bagged options
+  can hit that case, where shadowing is identical. `family` and `method` fall
+  back to the parent only where the child iface line leaves them unset. A
+  template is otherwise an ordinary stanza: if its name matches a real
+  interface it is applied like any other.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
   creates it through the kernel when the interface comes up, from the same
   attributes `ip link add type vxlan` takes (see `docs/ip-command.md`): VNI

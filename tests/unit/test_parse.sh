@@ -84,11 +84,13 @@ iface tmplt inet static
     address 10.77.0.1/24
     pre-up echo T
     h2a-mark tmpl!value
+    h2a-empty
 
 iface inh1 inherits tmplt
     address 10.77.1.1/24
     mtu 9000
     pre-up echo C
+    h2a-empty child!value
 
 iface inh2 inet inherits tmplt
     hwaddress 02:11:22:33:44:55
@@ -247,6 +249,13 @@ int main(int argc, char **argv) {
   }
   if (!i1->options || strcmp(i1->options->name, "mtu") || strcmp(i1->options->value, "1450")) {
     fprintf(stderr, "inherits bag parent-first wrong\n"); return 1;
+  }
+  // empty parent value shadows a set child value (execute.c get_var first entry)
+  for (const struct iface_option *o = i1->options; o; o = o->next) {
+    if (!strcmp(o->name, "h2a-empty")) {
+      if (o->value[0] != '\0') { fprintf(stderr, "inherits empty-parent shadow wrong\n"); return 1; }
+      break;
+    }
   }
   struct linkd_iface *i2 = ifaces_find("inh2");
   if (!i2 || !i2->method || strcmp(i2->method, "static")) { fprintf(stderr, "inherits method fallback wrong\n"); return 1; }
@@ -471,6 +480,9 @@ printf 'iface id inherits\n' | \
 # auto stub is not a template: no stanza defined yet
 printf 'auto ie\niface ff inherits ie\n' | \
   parse_case inherits-stub "unknown iface to inherit from" fail
+# get_var empty-shadow unreachable: argument-less typed option is a parse error
+printf 'iface pg inet static\n    mtu\niface cg inherits pg\n    mtu 1500\n' | \
+  parse_case inherits-empty-typed "mtu" fail
 
 # --- link-type (ifupdown2 link addon) ---
 printf 'iface lt1\n    link-type bridge\n' | \

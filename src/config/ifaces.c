@@ -559,7 +559,7 @@ static void iface_inherit_bond_opts(struct iface_bond_opt **dst, const struct if
   *dst  = head;
 }
 
-/* parent first; get_var takes first entry (ifupdown 0.8.37 config.c) */
+/* parent first; get_var takes first entry (config.c copy_variables, execute.c get_var) */
 static void iface_inherit_apply(struct linkd_iface *child, const struct linkd_iface *parent) {
   iface_inherit_addrs(&child->addrs, parent->addrs);
   iface_inherit_hooks(&child->pre_up, parent->pre_up);
@@ -616,7 +616,7 @@ struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *
   return NULL; // dir: registry-owned
 }
 
-// iface <name> [inet|inet6 [method]] [inherits <template>] (ifupdown 0.8.37 config.c)
+// iface <name> [inet|inet6 [method]] [inherits <template>] (ifupdown 0.8.41 config.c)
 struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
   struct linkd_iface       *iface;
   struct cnf_directive     *sub    = NULL;
