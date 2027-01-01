@@ -121,6 +121,28 @@ int main(int argc, char **argv) {
     return 0;
   }
 
+  /* cont mode: interfaces(5) backslash-newline joins (config.c read_line) */
+  if (!strcmp(mode, "cont")) {
+    struct linkd_iface *p1 = ifaces_find("p1");
+    struct linkd_iface *p2 = ifaces_find("p2");
+    if (!p1 || !p2) { fprintf(stderr, "cont: p1/p2 missing\n"); return 1; }
+    if (!(p1->auto_flag & IFACE_AUTO) || !(p2->auto_flag & IFACE_AUTO)) {
+      fprintf(stderr, "cont: continued auto list flags missing\n"); return 1;
+    }
+    if (!p1->bond_slaves || strcmp(p1->bond_slaves, "s1 s2 s3")) {
+      fprintf(stderr, "cont: bond-slaves join wrong: %s\n", p1->bond_slaves ? p1->bond_slaves : "(null)");
+      return 1;
+    }
+    if (!p1->pre_up || strcmp(p1->pre_up->cmd, "echo one two")) {
+      fprintf(stderr, "cont: pre-up join wrong\n"); return 1;
+    }
+    if (!p1->pre_down || strcmp(p1->pre_down->cmd, "echo pd quoted tail")) {
+      fprintf(stderr, "cont: pre-down quote join wrong\n"); return 1;
+    }
+    printf("continuation joins ok\n");
+    return 0;
+  }
+
   struct linkd_iface *lo   = ifaces_find("lo");
   struct linkd_iface *br0  = ifaces_find("br0");
   struct linkd_iface *vlan = ifaces_find("eth0.100");
@@ -377,5 +399,27 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-link-type-alias" "${CFGDIR}" ok \
   cat "${TMPDIR}/link-type-alias.err" >&2; exit 1
 fi
 echo "PASS: link_type and link-type spellings both parse"
+
+# --- interfaces(5) line continuation (backslash-newline) ---
+cat > "${CFGDIR}/case-cont" <<'EOF'
+auto p1 \
+p2
+iface p1 inet static
+    address 10.77.0.1/24
+    bond-slaves s1 \
+        s2 s3
+    pre-up echo one \
+two
+    pre-down echo pd \
+"quoted tail"
+iface p2
+    address 10.77.1.1/24
+EOF
+if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-cont" "${CFGDIR}" cont \
+    2>"${TMPDIR}/cont.err"; then
+  cat "${TMPDIR}/cont.err" >&2
+  echo "FAIL: line continuation joins" >&2; exit 1
+fi
+echo "PASS: line continuation joins auto list, bond-slaves mid-list, quoted tail"
 
 echo "==> test_parse done"
