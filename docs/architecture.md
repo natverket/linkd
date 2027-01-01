@@ -181,13 +181,14 @@ surface under that rule.
   names the reason; the bodies fail as unknown keywords). `source` and
   `source-directory` load files as upstream does.
 - Repeating an option within a stanza: ifupdown 0.8.41 (config.c:744-757)
-  joins duplicates of a non-hook option into one value separated by newlines
-  (consumers see the first line; hook options stay one command per
-  occurrence, and through inheritance the parent's value is what the join
-  prepends). linkd keeps the last value instead, for typed options and the
-  `IF_*` bag alike: parsed values are validated scalars that cannot hold a
-  multi-line value. Hooks run once per occurrence in stanza order, parents
-  first under inheritance.
+  joins non-hook duplicates of an option into one value separated by
+  newlines, and a consumer receives the whole joined multi-line value: a
+  typed consumer such as inet_pton (archcommon.c:208) fails on it, so
+  upstream silently applies neither duplicate and reports no error; hook
+  options stay one command per occurrence. linkd keeps the last value
+  instead, for typed options and the `IF_*` bag alike: parsed values are
+  validated scalars that cannot hold a multi-line value. Hooks run once per
+  occurrence in stanza order, parents first under inheritance.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
   creates it through the kernel when the interface comes up, from the same
   attributes `ip link add type vxlan` takes (see `docs/ip-command.md`): VNI

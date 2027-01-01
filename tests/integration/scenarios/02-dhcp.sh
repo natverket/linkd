@@ -2,11 +2,12 @@
 # 02-dhcp.sh - real DHCP end-to-end across two VMs: a server VM runs dnsmasq
 # on its NIC; the client VM runs the linkd daemon supervising busybox udhcpc.
 # The two NICs are bridged L1 by a qemu stream-netdev unix socket, server side
-# bound by the first-started VM. (An in-process NIC pair was tested and is
-# unreliable on qemu 11.2: the accepted socket pair forms but frames stop
-# crossing; separate qemu processes have no such race.) Asserts lease and
-# route application through the client script, SIGCHLD reaping of a killed
-# client, stop on link-down, respawn on link-up.
+# bound by the first-started VM. (The earlier failure of an in-process NIC
+# pair was our-side readiness misuse: ESTAB on the accept side does not mean
+# the receive path is wired; readiness, not existence. Separate qemu
+# processes have no such race.) Asserts lease and route application through
+# the client script, SIGCHLD reaping of a killed client, stop on link-down,
+# respawn on link-up.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "${HERE}/../lib.sh"
