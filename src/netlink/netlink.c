@@ -309,8 +309,10 @@ static int handle_link(struct nlmsghdr *nh) {
   if (nh->nlmsg_flags & NLM_F_MULTI) return 0;
   if (up && prev != 1) {
     // configure-on-UP: auto/hotplug classes only (ifup(8) --allow)
-    struct linkd_iface *cfg = ifaces_find(ifname);
-    if (cfg && cfg->auto_flag && !iface_is_applied(ifname)) iface_configure(ifname);
+    char                renamed[IF_NAMESIZE];
+    const char         *tname = configure_rename_apply(ifname, renamed, sizeof(renamed));
+    struct linkd_iface *cfg   = tname ? ifaces_find(tname) : NULL;
+    if (cfg && cfg->auto_flag && !iface_is_applied(tname)) iface_configure(tname);
   } else if (!up && prev == 1) {
     if (!iface_consume_teardown(ifname)) iface_teardown(ifname);
   } else if (!up && prev == -1) {

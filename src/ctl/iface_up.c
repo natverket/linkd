@@ -13,7 +13,14 @@
 // ifup(8): apply one stanza; 0 done or already up, -1 undefined, -2 absent,
 // 1 procedure failed (pre-up abort or hook failure)
 static int up_one(const char *name) {
-  struct linkd_iface *iface = ifaces_find(name);
+  char                renamed[IF_NAMESIZE];
+  struct linkd_iface *iface;
+
+  // do_rename precedes interface selection (ifupdown 0.8.41 main.c)
+  name = configure_rename_apply(name, renamed, sizeof(renamed));
+  if (!name) return 1;
+
+  iface = ifaces_find(name);
 
   if (!iface) return -1;
   if (iface_is_applied(name)) return 0;

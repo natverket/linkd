@@ -91,9 +91,13 @@ iface inh1 inherits tmplt
     mtu 9000
     pre-up echo C
     h2a-empty child!value
+    h2a-dup one
+    h2a-dup two
 
 iface inh2 inet inherits tmplt
     hwaddress 02:11:22:33:44:55
+
+rename rsrc=rdst rsrc2=rdst2
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -260,6 +264,22 @@ int main(int argc, char **argv) {
   struct linkd_iface *i2 = ifaces_find("inh2");
   if (!i2 || !i2->method || strcmp(i2->method, "static")) { fprintf(stderr, "inherits method fallback wrong\n"); return 1; }
   if (!i2->hwaddress || strcmp(i2->hwaddress, "02:aa:bb:cc:dd:ee")) { fprintf(stderr, "inherits hwaddress parent-wins wrong\n"); return 1; }
+  // duplicate bag option keeps the last value (config.c newline-join documented as divergence)
+  int dup_seen = 0;
+  for (const struct iface_option *o = i1->options; o; o = o->next) {
+    if (!strcmp(o->name, "h2a-dup")) {
+      dup_seen = 1;
+      if (strcmp(o->value, "two")) { fprintf(stderr, "duplicate bag option wrong\n"); return 1; }
+      break;
+    }
+  }
+  if (!dup_seen) { fprintf(stderr, "duplicate bag option missing\n"); return 1; }
+
+  const struct iface_rename *rn = ifaces_renames();
+  if (!rn || strcmp(rn->cur, "rsrc") || strcmp(rn->newname, "rdst") || !rn->next ||
+      strcmp(rn->next->cur, "rsrc2") || strcmp(rn->next->newname, "rdst2")) {
+    fprintf(stderr, "rename entries wrong\n"); return 1;
+  }
   if (!dm || !iface_is_dummy(dm) || !iface_owns_device(dm) || iface_is_bridge(dm)) {
     fprintf(stderr, "dummy0 missing or not a dummy kind device\n"); return 1;
   }
@@ -483,6 +503,15 @@ printf 'auto ie\niface ff inherits ie\n' | \
 # get_var empty-shadow unreachable: argument-less typed option is a parse error
 printf 'iface pg inet static\n    mtu\niface cg inherits pg\n    mtu 1500\n' | \
   parse_case inherits-empty-typed "mtu" fail
+
+# --- rename (interfaces(5) INTERFACE RENAMING) ---
+# parse-time validation; upstream errors at ifup time (main.c do_rename)
+printf 'rename noeq\n' | \
+  parse_case rename-noeq "rename" fail
+printf 'rename =x\n' | \
+  parse_case rename-nocur "rename" fail
+printf 'rename a=\n' | \
+  parse_case rename-nonew "rename" fail
 
 # --- link-type (ifupdown2 link addon) ---
 printf 'iface lt1\n    link-type bridge\n' | \

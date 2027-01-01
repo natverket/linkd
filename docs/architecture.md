@@ -153,6 +153,27 @@ surface under that rule.
   back to the parent only where the child iface line leaves them unset. A
   template is otherwise an ordinary stanza: if its name matches a real
   interface it is applied like any other.
+- `rename CUR=NEW ...` renames interfaces when a bring-up runs, before any
+  procedure work, as in ifupdown 0.8.41 (main.c `do_rename`): entries whose
+  `CUR` is absent are skipped, `CUR=NEW` with equal names is inert, a failed
+  rename aborts that interface's bring-up, matching runs against a device
+  snapshot taken before the pass, so with `rename a=b` and `rename b=c` the
+  second entry stays inert until another bring-up sees `b`. A bring-up
+  addressed by the old name continues under the new name. Linkd divergences:
+  `CUR` is a literal name (interface-selection patterns are unsupported
+  throughout linkd), a malformed argument is a parse error here rather than
+  an error at the next ifup, a rename failure fails only that interface's
+  bring-up instead of the whole ifup run, and applied-state bookkeeping
+  tracks the renamed name (upstream keeps rename entries in the ifup state
+  file, which linkd has no equivalent of).
+- Repeating an option within a stanza: ifupdown 0.8.41 (config.c:744-757)
+  joins duplicates of a non-hook option into one value separated by newlines
+  (consumers see the first line; hook options stay one command per
+  occurrence, and through inheritance the parent's value is what the join
+  prepends). linkd keeps the last value instead, for typed options and the
+  `IF_*` bag alike: parsed values are validated scalars that cannot hold a
+  multi-line value. Hooks run once per occurrence in stanza order, parents
+  first under inheritance.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
   creates it through the kernel when the interface comes up, from the same
   attributes `ip link add type vxlan` takes (see `docs/ip-command.md`): VNI

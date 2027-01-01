@@ -1,9 +1,14 @@
 #ifndef __LINKD_CONFIGURE_H__
 #define __LINKD_CONFIGURE_H__
 
+#include <stddef.h>
+
 // Idempotent configure/teardown procedures; shared by events, apply, reload.
 
 struct linkd_iface;
+
+// rename step of the ifup path; NULL on rename failure (error logged)
+const char *configure_rename_apply(const char *ifname, char *buf, size_t buflen);
 
 // 0 done, 1 aborted (link down if present, not applied), 2 post-up hook failed
 int  iface_configure(const char *ifname);

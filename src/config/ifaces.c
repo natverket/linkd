@@ -11,8 +11,10 @@
 
 #include "ifaces.h"
 
-static struct linkd_iface *ifaces      = NULL;
-static struct linkd_iface *ifaces_tail = NULL;
+static struct linkd_iface  *ifaces       = NULL;
+static struct linkd_iface  *ifaces_tail  = NULL;
+static struct iface_rename *renames      = NULL;
+static struct iface_rename *renames_tail = NULL;
 
 static void hooks_free(struct iface_hook *head) {
   for (struct iface_hook *hook = head, *next; hook; hook = next) {
@@ -127,6 +129,10 @@ struct linkd_iface *ifaces_find(const char *name) {
   return NULL;
 }
 
+const struct iface_rename *ifaces_renames(void) {
+  return renames;
+}
+
 void ifaces_set_auto(const char *name, int flag) {
   struct linkd_iface *cur = ifaces_find(name);
   if (cur) {
@@ -199,6 +205,14 @@ struct linkd_iface *ifaces_detach(void) {
   struct linkd_iface *list = ifaces;
   ifaces                   = NULL;
   ifaces_tail              = NULL;
+  for (struct iface_rename *entry = renames, *next; entry; entry = next) {
+    next = entry->next;
+    free(entry->cur);
+    free(entry->newname);
+    free(entry);
+  }
+  renames      = NULL;
+  renames_tail = NULL;
   return list;
 }
 
@@ -616,6 +630,31 @@ struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *
   return NULL; // dir: registry-owned
 }
 
+// `rename CUR=NEW ...` (interfaces(5) INTERFACE RENAMING; ifupdown 0.8.41
+// main.c do_rename: applied when ifup is called)
+struct cnf_directive *cfg_parse_rename(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)udata_reg;
+  (void)udata_parse;
+  for (int i = 0; i < (int)dir->argc; i++) {
+    const char *eq = strchr(dir->argv[i], '=');
+    if (!eq || eq == dir->argv[i] || eq[1] == '\0') {
+      cfg_error("`rename` argument needs CUR=NEW, got `%s`", dir->argv[i]);
+      return NULL; // dir: registry-owned
+    }
+    struct iface_rename *entry = calloc(1, sizeof(*entry));
+    entry->cur                 = strndup(dir->argv[i], (size_t)(eq - dir->argv[i]));
+    entry->newname             = strdup(eq + 1);
+    if (renames_tail) {
+      renames_tail->next = entry;
+    } else {
+      renames = entry;
+    }
+    renames_tail = entry;
+  }
+  return NULL; // dir: registry-owned
+}
+
 // iface <name> [inet|inet6 [method]] [inherits <template>] (ifupdown 0.8.41 config.c)
 struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
   struct linkd_iface       *iface;
@@ -978,4 +1017,5 @@ void ifaces_register(void) {
   cfg_register_directive(ns, "allow-auto", cfg_parse_auto);
   cfg_register_directive(ns, "allow-hotplug", cfg_parse_auto);
   cfg_register_directive(ns, "iface", cfg_parse_iface);
+  cfg_register_directive(ns, "rename", cfg_parse_rename);
 }

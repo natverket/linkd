@@ -381,8 +381,37 @@ static int configure_abort(const char *ifname) {
   return 1;
 }
 
+// rename on ifup call (interfaces(5) INTERFACE RENAMING; ifupdown 0.8.41
+// main.c do_rename against the stale ifaddrs snapshot; missing CUR skips)
+const char *configure_rename_apply(const char *ifname, char *buf, size_t buflen) {
+  for (const struct iface_rename *entry = ifaces_renames(); entry; entry = entry->next) {
+    int cur_side = !strcmp(entry->cur, ifname);
+    int stale    = 0;
+    if (cur_side && !strcmp(entry->cur, entry->newname)) continue;
+    if (!cur_side && strcmp(entry->newname, ifname)) continue;
+    for (const struct iface_rename *earlier = ifaces_renames(); earlier != entry; earlier = earlier->next)
+      if (!strcmp(earlier->newname, entry->cur)) stale = 1;
+    if (if_nametoindex(entry->cur) && !stale) {
+      if (rtnl_link_set_name(entry->cur, entry->newname) != 0) {
+        log_error("configure: rename %s to %s failed: %s", entry->cur, entry->newname, strerror(errno));
+        return NULL;
+      }
+      log_info("configure: renamed %s to %s", entry->cur, entry->newname);
+    }
+    if (cur_side && if_nametoindex(entry->newname)) {
+      snprintf(buf, buflen, "%s", entry->newname);
+      ifname = buf;
+    }
+  }
+  return ifname;
+}
+
 int iface_configure(const char *ifname) {
-  struct linkd_iface *iface = ifaces_find(ifname);
+  char                renamed[IF_NAMESIZE];
+  struct linkd_iface *iface;
+  ifname = configure_rename_apply(ifname, renamed, sizeof(renamed));
+  if (!ifname) return 1;
+  iface = ifaces_find(ifname);
   if (!iface) return 0;
 
   // interfaces(5) pre-up: failure aborts, no bring-up, not configured
