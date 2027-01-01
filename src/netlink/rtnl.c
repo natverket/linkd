@@ -840,6 +840,10 @@ static int linkinfo_fill_vxlan(struct nlmsghdr *nh, int maxlen, const struct rtn
     uint8_t l = (uint8_t)(cfg->vxlan_learning != 0);
     addattr_l(nh, maxlen, IFLA_VXLAN_LEARNING, &l, sizeof(l));
   }
+  if (cfg->vxlan_udp_csum >= 0) {
+    uint8_t csum = (uint8_t)(cfg->vxlan_udp_csum != 0);
+    addattr_l(nh, maxlen, IFLA_VXLAN_UDP_CSUM, &csum, sizeof(csum));
+  }
   if (cfg->vxlan_ageing) addattr_l(nh, maxlen, IFLA_VXLAN_AGEING, &cfg->vxlan_ageing, sizeof(cfg->vxlan_ageing));
   addattr_nested_end(nh, nest);
   return 0;

@@ -47,14 +47,25 @@ assert_contains "${out}" "usage:" "linkctl shows usage with no arguments"
 out=$("$BIN" --help 2>&1 || true)
 assert_contains "${out}" "linkd" "linkd --help"
 
-# Every dispatch target must be reachable from the one binary.
-# strings -n 2: "ip" is below the default 4-char run minimum.
-for l in ifup ifdown ifquery ifreload linkctl ip route; do
-  if ! strings -n 2 "$BIN" | grep -qx "$l"; then
-    echo "FAIL: multicall binary has no '${l}' dispatch entry" >&2
-    exit 1
-  fi
+# argv[0] dispatch probe; strings scan unsafe (linker tail-merges literals)
+for c in ifdown ifquery; do
+  out=$("${TMPDIR}/${c}" 2>&1 || true)
+  case "${out}" in
+    *"usage: ${c} "*) echo "PASS: ${c} dispatches (usage)" ;;
+    *)
+      echo "FAIL: ${c} via symlink did not dispatch" >&2
+      printf '%s\n' "${out}" | sed -n 1,3p >&2
+      exit 1 ;;
+  esac
 done
-echo "PASS: all seven dispatch targets present in the binary"
+out=$("${TMPDIR}/ifreload" 2>&1 || true)
+case "${out}" in
+  *"Is linkd running?"*) echo "PASS: ifreload dispatches (daemon client)" ;;
+  *)
+    echo "FAIL: ifreload via symlink did not dispatch" >&2
+    printf '%s\n' "${out}" | sed -n 1,3p >&2
+    exit 1 ;;
+esac
+echo "PASS: all seven dispatch targets dispatch through the one binary"
 
 echo "==> test_multicall done"

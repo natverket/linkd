@@ -62,14 +62,18 @@ struct linkd_iface {
   int                  vrf_table;         // -1 unset; else iface is the VRF device
   char                *vrf_master;        // named VRF this iface joins
 
-  // vxlan-* family (ifupdown2); vxlan-id marks a VXLAN device stanza
-  int   vxlan_id;          // -1 unset, 0..16777215
-  char *vxlan_local_addr;  // IFLA_VXLAN_LOCAL[6]
-  char *vxlan_remote_addr; // IFLA_VXLAN_GROUP[6]
-  char *vxlan_dev;         // underlay (IFLA_VXLAN_LINK)
-  int   vxlan_port;        // 0 unset -> default 4789
+  // vxlan-* (ifupdown2 addons/vxlan.py _modinfo); exact names, no aliases
+  int   vxlan_id;          // -1 unset; validrange 1..16777214 (vxlan.py)
+  char *vxlan_local;       // vxlan-local-tunnelip (IFLA_VXLAN_LOCAL[6])
+  char *vxlan_group;       // svcnodeip/mcastgrp[6] (IFLA_VXLAN_GROUP[6]); family by name
+  int   vxlan_group_mcast; // -1 unset, 0 svcnodeip*, 1 mcastgrp*; mixup fatal (vxlan.py)
+  char *vxlan_physdev;     // vxlan-physdev (IFLA_VXLAN_LINK)
+  int   vxlan_port;        // 0 unset -> default 4789 (vxlan.py)
   int   vxlan_learning;    // -1 unset, 0 off, 1 on
-  int   vxlan_ttl;         // -1 unset, 0..255
+  int   vxlan_ttl;         // -1 unset, 0..255; "auto" -> 0 (vxlan.py)
+  int   vxlan_tos;         // -1 unset, 0..255; "inherit" -> 1 (vxlan.py)
+  int   vxlan_ageing;      // 0 unset (upstream falsy skip), 0..4096
+  int   vxlan_udp_csum;    // -1 unset (IFLA_VXLAN_UDP_CSUM)
 
   // bond-* family (Debian/Cumulus); any bond-* marks a bonding master
   char                  *bond_mode;    // bond-mode (name or number)

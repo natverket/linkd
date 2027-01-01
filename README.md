@@ -82,9 +82,9 @@ notation), `bridge-*`, `vrf`/`vrf-table`, the `vxlan-*` family, the
     iface vxlan0
         address 10.41.0.1/24
         vxlan-id 4242
-        vxlan-local-addr 10.30.0.1
-        vxlan-remote-addr 10.30.0.2
-        vxlan-dev eth1
+        vxlan-local-tunnelip 10.30.0.1
+        vxlan-svcnodeip 10.30.0.2
+        vxlan-physdev eth1
 
     auto dummy0
     iface dummy0

@@ -597,6 +597,13 @@ static int num_arg(const char *s, unsigned long *out, unsigned long max) {
 static int link_add_kind_args(const char *kind, int argc, const char **argv, struct rtnl_link_new *cfg) {
   const char *what = "link add type";
 
+  if (!strcmp(kind, "vxlan")) {
+    cfg->vxlan_learning = -1; // -1 = unset for the tri-state ints
+    cfg->vxlan_ttl      = -1;
+    cfg->vxlan_tos      = -1;
+    cfg->vxlan_udp_csum = -1;
+  }
+
   while (argc > 0) {
     if (!strcmp(kind, "veth") && !strcmp(argv[0], "peer")) {
       if (argc < 3 || strcmp(argv[1], "name")) return usage_err("peer name PEER");

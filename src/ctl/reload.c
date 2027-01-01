@@ -25,10 +25,10 @@ static int stanza_dropped(const struct linkd_iface *cur) {
   return iface_owns_device(cur) && !ifaces_find(cur->name);
 }
 
-// underlay device of a stanza: vxlan-dev, vlan-raw-device; pending when it is
-// itself a dropped stanza
+// underlay device of a stanza: vxlan-physdev, vlan-raw-device; pending when
+// it is itself a dropped stanza
 static int underlay_dropped(const struct linkd_iface *old, const struct linkd_iface *cur) {
-  const char               *under = cur->vxlan_dev ? cur->vxlan_dev : cur->vlan_raw_device;
+  const char               *under = cur->vxlan_physdev ? cur->vxlan_physdev : cur->vlan_raw_device;
   const struct linkd_iface *o;
 
   if (!under) return 0;

@@ -218,6 +218,7 @@ struct rtnl_link_new {
   int         vxlan_ttl;      // -1 unset
   int         vxlan_tos;      // -1 unset
   int         vxlan_learning; // -1 unset
+  int         vxlan_udp_csum; // -1 unset (IFLA_VXLAN_UDP_CSUM)
   uint32_t    vxlan_ageing;   // seconds, 0 = unset
 
   struct rtnl_bond_opt bond[RTNL_BOND_MAX_OPTS];

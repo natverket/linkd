@@ -71,7 +71,7 @@ auto vxb
 iface vxb inet static
     address 10.65.0.1/24
     vxlan-id 7
-    vxlan-dev nosuchunder
+    vxlan-physdev nosuchunder
 
 auto bm1
 iface bm1 inet static

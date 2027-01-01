@@ -125,8 +125,10 @@ surface under that rule.
   belong to the stanza: `address` (repeatable, IPv4 and IPv6), `netmask`,
   `broadcast`, `gateway`, `mtu`, `hwaddress`, `vlan-id`, `vlan-raw-device`,
   `bridge-ports`, `bridge-stp`, `bridge-vlan-aware`, `vrf`, `vrf-table`, the
-  Debian-style `vxlan-id`, `vxlan-local-addr`, `vxlan-remote-addr`,
-  `vxlan-dev`, `vxlan-port`, `vxlan-learning`, `vxlan-ttl`, the
+  ifupdown2 `vxlan-id`, `vxlan-local-tunnelip`, `vxlan-svcnodeip`,
+  `vxlan-svcnodeip6`, `vxlan-mcastgrp`, `vxlan-mcastgrp6`, `vxlan-physdev`,
+  `vxlan-port`, `vxlan-learning`, `vxlan-ttl`, `vxlan-tos`, `vxlan-ageing`,
+  `vxlan-udp-csum`, the
   Debian/Cumulus-style `bond-mode`, `bond-slaves`, `bond-primary`,
   `bond-miimon` and the rest of the `bond-*` family under the same-named
   kernel bonding attributes, the legacy slave-side `bond-master`, the
@@ -137,11 +139,17 @@ surface under that rule.
 - A stanza with `vxlan-id` describes a VXLAN device. The configure procedure
   creates it through the kernel when the interface comes up, from the same
   attributes `ip link add type vxlan` takes (see `docs/ip-command.md`): VNI
-  from `vxlan-id`, optional unicast `vxlan-remote-addr` and
-  `vxlan-local-addr`, underlay device `vxlan-dev`, UDP `vxlan-port` (default
-  4789), `vxlan-learning` yes/no, `vxlan-ttl`; options the stanza leaves out
-  keep their kernel defaults. A VXLAN named by `auto` or `allow-hotplug` is
-  created when the daemon brings it up, like any other device the config
+  from `vxlan-id`, source address `vxlan-local-tunnelip`, a BUM group from
+  either `vxlan-svcnodeip`/`vxlan-svcnodeip6` or
+  `vxlan-mcastgrp`/`vxlan-mcastgrp6` (mutually exclusive), underlay device
+  `vxlan-physdev`, UDP `vxlan-port` (default 4789), `vxlan-learning` yes/no,
+  `vxlan-ttl` 0-255 or `auto`, `vxlan-tos` 0-255 or `inherit`,
+  `vxlan-ageing`, `vxlan-udp-csum`; options the stanza leaves out keep their
+  kernel defaults. The per-station forms `vxlan-remoteip`,
+  `vxlan-mcastgrp-map`, `vxlan-remoteip-map`, `vxlan-vnifilter`,
+  `vxlan-purge-remotes` and `vxlan-vni` need the bridge fdb/vni subsystems
+  and are rejected at parse time. A VXLAN named by `auto` or `allow-hotplug`
+  is created when the daemon brings it up, like any other device the config
   declares.
 - A stanza with `bond-*` options describes a bonding master. The configure
   procedure creates the device if it is absent (type `bond`, the options as

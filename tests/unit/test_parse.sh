@@ -60,12 +60,15 @@ auto vxlan0
 iface vxlan0
     address 10.41.0.1/24
     vxlan-id 4242
-    vxlan-local-addr 10.30.0.1
-    vxlan-remote-addr 10.30.0.2
-    vxlan-dev br0
+    vxlan-local-tunnelip 10.30.0.1
+    vxlan-svcnodeip 10.30.0.2
+    vxlan-physdev br0
     vxlan-port 4789
     vxlan-learning off
-    vxlan-ttl 64
+    vxlan-ttl auto
+    vxlan-tos inherit
+    vxlan-ageing 300
+    vxlan-udp-csum no
 
 auto dummy0
 iface dummy0
@@ -200,11 +203,16 @@ int main(int argc, char **argv) {
     fprintf(stderr, "vxlan0 missing or misclassified\n"); return 1;
   }
   if (vx->vxlan_id != 4242) { fprintf(stderr, "vxlan-id wrong\n"); return 1; }
-  if (!vx->vxlan_local_addr || strcmp(vx->vxlan_local_addr, "10.30.0.1")) { fprintf(stderr, "vxlan-local-addr wrong\n"); return 1; }
-  if (!vx->vxlan_remote_addr || strcmp(vx->vxlan_remote_addr, "10.30.0.2")) { fprintf(stderr, "vxlan-remote-addr wrong\n"); return 1; }
-  if (!vx->vxlan_dev || strcmp(vx->vxlan_dev, "br0")) { fprintf(stderr, "vxlan-dev wrong\n"); return 1; }
-  if (vx->vxlan_port != 4789 || vx->vxlan_learning != 0 || vx->vxlan_ttl != 64) {
-    fprintf(stderr, "vxlan port/learning/ttl wrong\n"); return 1;
+  if (!vx->vxlan_local || strcmp(vx->vxlan_local, "10.30.0.1")) { fprintf(stderr, "vxlan-local-tunnelip wrong\n"); return 1; }
+  if (!vx->vxlan_group || strcmp(vx->vxlan_group, "10.30.0.2") || vx->vxlan_group_mcast != 0) {
+    fprintf(stderr, "vxlan-svcnodeip wrong\n"); return 1;
+  }
+  if (!vx->vxlan_physdev || strcmp(vx->vxlan_physdev, "br0")) { fprintf(stderr, "vxlan-physdev wrong\n"); return 1; }
+  if (vx->vxlan_port != 4789 || vx->vxlan_learning != 0 || vx->vxlan_ttl != 0) {
+    fprintf(stderr, "vxlan port/learning/ttl(auto=0) wrong\n"); return 1;
+  }
+  if (vx->vxlan_tos != 1 || vx->vxlan_ageing != 300 || vx->vxlan_udp_csum != 0) {
+    fprintf(stderr, "vxlan tos(inherit=1)/ageing/udp-csum wrong\n"); return 1;
   }
 
   struct linkd_iface *dm = ifaces_find("dummy0");
@@ -377,12 +385,44 @@ if ! "${TMPDIR}/test_parse" "${CFGDIR}/case-bond-alias" "${CFGDIR}" ok 2>"${TMPD
   cat "${TMPDIR}/bond-alias.err" >&2; exit 1
 fi
 echo "PASS: bond_x and bond-x spellings both parse"
-# vxlan-id out of the 24-bit VNI range
+# vxlan-id outside vxlan.py validrange 1..16777214
 printf 'iface vx1\n    vxlan-id 99999999\n' | \
   parse_case vxlan-range "vxlan-id" fail
+# unknown vxlan-prefixed option: fatal (closed family, vxlan.py _modinfo)
+printf 'iface vx2\n    vxlan-nonsense 1\n' | \
+  parse_case vxlan-unknown "unknown vxlan option" fail
+# pre-upstream linkd spellings: removed, no silent bagging
+printf 'iface vx3\n    vxlan-local-addr 10.0.0.1\n' | \
+  parse_case vxlan-legacy-local "removed" fail
+printf 'iface vx4\n    vxlan-remote-addr 10.0.0.1\n' | \
+  parse_case vxlan-legacy-remote "removed" fail
+printf 'iface vx5\n    vxlan-dev eth0\n' | \
+  parse_case vxlan-legacy-dev "removed" fail
+# underscore alias spellings invalid for this family (exact names only)
+printf 'iface vx6\n    vxlan_id 42\n' | \
+  parse_case vxlan-underscore "unknown vxlan option" fail
 # unknown stanza option: bagged, not fatal (interfaces(5))
-printf 'iface vx2\n    vxlan-nonsense 1\n    h2a-unknown v\n' | \
-  parse_case_ok vxlan-unknown
+printf 'iface vx2b\n    h2a-unknown v\n' | \
+  parse_case_ok bagged-unknown
+# upstream SVD/FDB names: loud unsupported (vxlan.py bridge fdb/vni path)
+printf 'iface vx7\n    vxlan-remoteip 10.0.0.2\n' | \
+  parse_case vxlan-remoteip "unsupported" fail
+printf 'iface vx8\n    vxlan-vni 42\n' | \
+  parse_case vxlan-vni "unsupported" fail
+# vxlan.py __config_vxlan_group: mcastgrp and svcnodeip mutually exclusive
+printf 'iface vx9\n    vxlan-svcnodeip 10.0.0.1\n    vxlan-mcastgrp 239.1.1.1\n' | \
+  parse_case vxlan-group-conflict "mutually exclusive" fail
+# family strict per attribute name (vxlan.py validvals <ipv4>/<ipv6>)
+printf 'iface vxa\n    vxlan-svcnodeip ::1\n' | \
+  parse_case vxlan-v6-in-v4 "invalid IPv4" fail
+printf 'iface vxb\n    vxlan-mcastgrp6 239.1.1.1\n' | \
+  parse_case vxlan-v4-in-v6 "invalid IPv6" fail
+# ageing outside vxlan.py validrange 0..4096
+printf 'iface vxc\n    vxlan-ageing 5000\n' | \
+  parse_case vxlan-ageing-range "vxlan-ageing" fail
+# mcastgrp alone parses
+printf 'iface vxd\n    vxlan-mcastgrp 239.1.1.1\n' | \
+  parse_case_ok vxlan-mcastgrp
 
 # --- link-type (ifupdown2 link addon) ---
 printf 'iface lt1\n    link-type bridge\n' | \

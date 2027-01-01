@@ -1,3 +1,4 @@
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,10 @@ static struct linkd_iface *iface_new(const char *name) {
   ifc->vxlan_id          = -1;
   ifc->vxlan_learning    = -1;
   ifc->vxlan_ttl         = -1;
+  ifc->vxlan_tos         = -1;
+  ifc->vxlan_ageing      = 0;
+  ifc->vxlan_udp_csum    = -1;
+  ifc->vxlan_group_mcast = -1;
   ifc->bond_miimon       = -1;
   return ifc;
 }
@@ -164,9 +169,9 @@ void ifaces_free_list(struct linkd_iface *list) {
     free(cur->bridge_ports);
     free(cur->bridge_stp);
     free(cur->vrf_master);
-    free(cur->vxlan_local_addr);
-    free(cur->vxlan_remote_addr);
-    free(cur->vxlan_dev);
+    free(cur->vxlan_local);
+    free(cur->vxlan_group);
+    free(cur->vxlan_physdev);
     free(cur->bond_mode);
     free(cur->bond_slaves);
     free(cur->bond_primary);
@@ -216,12 +221,180 @@ static void iface_add_addr(struct linkd_iface *iface, const char *addr, const ch
 }
 
 // digits-only integer in [min,max]; -1 on bad text or out of range
-static int num_value(const char *s, long min, long max, long *out) {
+static int num_value(const char *text, long min, long max, long *out) {
   char *end = NULL;
-  long  v   = strtol(s, &end, 10);
-  if (!end || *end || v < min || v > max) return -1;
-  *out = v;
+  long  num = strtol(text, &end, 10);
+  if (!end || *end || num < min || num > max) return -1;
+  *out = num;
   return 0;
+}
+
+// vxlan.py value domains: family pinned per attribute name
+static int vxlan_ip_ok(const char *text, int family) {
+  unsigned char raw[16];
+  return inet_pton(family, text, raw) == 1;
+}
+
+// one IFLA_VXLAN_GROUP[6]; svcnodeip/mcastgrp mixup fatal
+// (vxlan.py __config_vxlan_group)
+static int vxlan_group_set(struct linkd_iface *iface, const char *value, const char *name, int is_mcast) {
+  if (iface->vxlan_group_mcast >= 0 && iface->vxlan_group_mcast != is_mcast) {
+    cfg_error("`%s`: vxlan-svcnodeip and vxlan-mcastgrp are mutually exclusive (vxlan.py)", name);
+    return -1;
+  }
+  free(iface->vxlan_group);
+  iface->vxlan_group       = strdup(value);
+  iface->vxlan_group_mcast = is_mcast;
+  return 0;
+}
+
+static int vxlan_bool(const char *name, const char *value, int *out) {
+  if (!strcasecmp(value, "yes") || !strcasecmp(value, "on") || !strcmp(value, "1")) {
+    *out = 1;
+    return 0;
+  }
+  if (!strcasecmp(value, "no") || !strcasecmp(value, "off") || !strcmp(value, "0")) {
+    *out = 0;
+    return 0;
+  }
+  cfg_error("`%s` expects yes/no/on/off", name);
+  return -1;
+}
+
+// vxlan-* name set and domains (ifupdown2 addons/vxlan.py _modinfo);
+// no aliases; fdb/vni-subsystem names rejected
+static int cfg_opt_vxlan(struct linkd_iface *iface, const struct cnf_directive *sub) {
+  const char *name  = sub->name;
+  const char *value = sub->argc == 1 ? sub->argv[0] : NULL;
+  long        num;
+
+  if (!strcasecmp(name, "vxlan-local-addr") || !strcasecmp(name, "vxlan-remote-addr") ||
+      !strcasecmp(name, "vxlan-dev")) {
+    cfg_error(
+      "`%s`: pre-upstream spelling removed; upstream names: "
+      "vxlan-local-tunnelip, vxlan-svcnodeip, vxlan-physdev",
+      name
+    );
+    return -1;
+  }
+  if (!strcasecmp(name, "vxlan-remoteip") || !strcasecmp(name, "vxlan-mcastgrp-map") ||
+      !strcasecmp(name, "vxlan-remoteip-map") || !strcasecmp(name, "vxlan-vnifilter") ||
+      !strcasecmp(name, "vxlan-purge-remotes") || !strcasecmp(name, "vxlan-vni")) {
+    cfg_error("`%s`: unsupported in linkd (bridge fdb/vni subsystem, vxlan.py SVD/FDB path)", name);
+    return -1;
+  }
+  if (!strcasecmp(name, "vxlan-id")) {
+    if (!value || num_value(value, 1, 16777214, &num) != 0) {
+      cfg_error("`vxlan-id` expects a VNI 1-16777214");
+      return -1;
+    }
+    iface->vxlan_id = (int)num;
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-local-tunnelip")) {
+    if (!value) {
+      cfg_error("`vxlan-local-tunnelip` expects 1 arg");
+      return -1;
+    }
+    // AF_INET only (vxlan.py registration)
+    if (!vxlan_ip_ok(value, AF_INET)) {
+      cfg_error("`vxlan-local-tunnelip`: invalid IPv4 `%s`", value);
+      return -1;
+    }
+    free(iface->vxlan_local);
+    iface->vxlan_local = strdup(value);
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-svcnodeip") || !strcasecmp(name, "vxlan-mcastgrp")) {
+    if (!value) {
+      cfg_error("`%s` expects 1 arg", name);
+      return -1;
+    }
+    if (!vxlan_ip_ok(value, AF_INET)) {
+      cfg_error("`%s`: invalid IPv4 `%s`", name, value);
+      return -1;
+    }
+    return vxlan_group_set(iface, value, name, !strcasecmp(name, "vxlan-mcastgrp"));
+  }
+  if (!strcasecmp(name, "vxlan-svcnodeip6") || !strcasecmp(name, "vxlan-mcastgrp6")) {
+    if (!value) {
+      cfg_error("`%s` expects 1 arg", name);
+      return -1;
+    }
+    if (!vxlan_ip_ok(value, AF_INET6)) {
+      cfg_error("`%s`: invalid IPv6 `%s`", name, value);
+      return -1;
+    }
+    return vxlan_group_set(iface, value, name, !strcasecmp(name, "vxlan-mcastgrp6"));
+  }
+  if (!strcasecmp(name, "vxlan-physdev")) {
+    if (!value) {
+      cfg_error("`vxlan-physdev` expects 1 arg");
+      return -1;
+    }
+    free(iface->vxlan_physdev);
+    iface->vxlan_physdev = strdup(value);
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-port")) {
+    if (!value || num_value(value, 1, 65535, &num) != 0) {
+      cfg_error("`vxlan-port` expects a UDP port 1-65535");
+      return -1;
+    }
+    iface->vxlan_port = (int)num;
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-learning") || !strcasecmp(name, "vxlan-udp-csum")) {
+    int on;
+    if (!value || vxlan_bool(name, value, &on) != 0) return -1;
+    if (!strcasecmp(name, "vxlan-learning"))
+      iface->vxlan_learning = on;
+    else
+      iface->vxlan_udp_csum = on;
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-ttl")) {
+    if (!value) {
+      cfg_error("`vxlan-ttl` expects 1 arg");
+      return -1;
+    }
+    if (!strcasecmp(value, "auto")) {
+      iface->vxlan_ttl = 0; // vxlan.py get_vxlan_ttl_from_string: auto=0
+      return 0;
+    }
+    if (num_value(value, 0, 255, &num) != 0) {
+      cfg_error("`vxlan-ttl` expects 0-255 or auto");
+      return -1;
+    }
+    iface->vxlan_ttl = (int)num;
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-tos")) {
+    if (!value) {
+      cfg_error("`vxlan-tos` expects 1 arg");
+      return -1;
+    }
+    if (!strcasecmp(value, "inherit")) {
+      iface->vxlan_tos = 1; // vxlan.py get_vxlan_tos_from_string: inherit=1
+      return 0;
+    }
+    if (num_value(value, 0, 255, &num) != 0) {
+      cfg_error("`vxlan-tos` expects 0-255 or inherit");
+      return -1;
+    }
+    iface->vxlan_tos = (int)num;
+    return 0;
+  }
+  if (!strcasecmp(name, "vxlan-ageing")) {
+    if (!value || num_value(value, 0, 4096, &num) != 0) {
+      cfg_error("`vxlan-ageing` expects 0-4096");
+      return -1;
+    }
+    iface->vxlan_ageing = (int)num;
+    return 0;
+  }
+  cfg_error("unknown vxlan option `%s`", name);
+  return -1;
 }
 
 // directive args joined with single spaces
@@ -586,16 +759,16 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
         }
       } else {
         char *end = NULL;
-        long  v   = strtol(sub->argv[0], &end, 10);
-        if (!end || *end || v <= 0 || v > 2147483647L) {
+        long  num = strtol(sub->argv[0], &end, 10);
+        if (!end || *end || num <= 0 || num > 2147483647L) {
           cfg_error("`vrf-table` expects a positive table id or `auto`, got `%s`", sub->argv[0]);
           goto fail;
         }
-        if (v == 253 || v == 254 || v == 255) {
-          cfg_error("`vrf-table` %ld is a reserved table (default/main/local)", v);
+        if (num == 253 || num == 254 || num == 255) {
+          cfg_error("`vrf-table` %ld is a reserved table (default/main/local)", num);
           goto fail;
         }
-        iface->vrf_table = (int)v;
+        iface->vrf_table = (int)num;
       }
     }
     // `link-type` (ifupdown2 link addon); `dummy` only, other kinds excluded
@@ -611,62 +784,9 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       free(iface->link_type);
       iface->link_type = strdup(sub->argv[0]);
     }
-    // `vxlan-*` family (ifupdown2): a VXLAN device, created through netlink
-    else if (!strcasecmp("vxlan-id", sub->name) || !strcasecmp("vxlan_id", sub->name)) {
-      long v;
-      if (sub->argc != 1 || num_value(sub->argv[0], 0, 16777215, &v) != 0) {
-        cfg_error("`vxlan-id` expects a VNI 0-16777215");
-        goto fail;
-      }
-      iface->vxlan_id = (int)v;
-    } else if (!strcasecmp("vxlan-local-addr", sub->name) || !strcasecmp("vxlan_local_addr", sub->name)) {
-      if (sub->argc != 1) {
-        cfg_error("`vxlan-local-addr` expects 1 arg");
-        goto fail;
-      }
-      free(iface->vxlan_local_addr);
-      iface->vxlan_local_addr = strdup(sub->argv[0]);
-    } else if (!strcasecmp("vxlan-remote-addr", sub->name) || !strcasecmp("vxlan_remote_addr", sub->name)) {
-      if (sub->argc != 1) {
-        cfg_error("`vxlan-remote-addr` expects 1 arg");
-        goto fail;
-      }
-      free(iface->vxlan_remote_addr);
-      iface->vxlan_remote_addr = strdup(sub->argv[0]);
-    } else if (!strcasecmp("vxlan-dev", sub->name) || !strcasecmp("vxlan_dev", sub->name)) {
-      if (sub->argc != 1) {
-        cfg_error("`vxlan-dev` expects 1 arg");
-        goto fail;
-      }
-      free(iface->vxlan_dev);
-      iface->vxlan_dev = strdup(sub->argv[0]);
-    } else if (!strcasecmp("vxlan-port", sub->name) || !strcasecmp("vxlan_port", sub->name)) {
-      long v;
-      if (sub->argc != 1 || num_value(sub->argv[0], 1, 65535, &v) != 0) {
-        cfg_error("`vxlan-port` expects a UDP port 1-65535");
-        goto fail;
-      }
-      iface->vxlan_port = (int)v;
-    } else if (!strcasecmp("vxlan-learning", sub->name) || !strcasecmp("vxlan_learning", sub->name)) {
-      if (sub->argc != 1) {
-        cfg_error("`vxlan-learning` expects 1 arg (yes/no)");
-        goto fail;
-      }
-      if (!strcasecmp(sub->argv[0], "yes") || !strcasecmp(sub->argv[0], "on") || !strcasecmp(sub->argv[0], "1"))
-        iface->vxlan_learning = 1;
-      else if (!strcasecmp(sub->argv[0], "no") || !strcasecmp(sub->argv[0], "off") || !strcasecmp(sub->argv[0], "0"))
-        iface->vxlan_learning = 0;
-      else {
-        cfg_error("`vxlan-learning` expects yes/no");
-        goto fail;
-      }
-    } else if (!strcasecmp("vxlan-ttl", sub->name) || !strcasecmp("vxlan_ttl", sub->name)) {
-      long v;
-      if (sub->argc != 1 || num_value(sub->argv[0], 0, 255, &v) != 0) {
-        cfg_error("`vxlan-ttl` expects a value 0-255");
-        goto fail;
-      }
-      iface->vxlan_ttl = (int)v;
+    // `vxlan-*` family (ifupdown2 vxlan.py); unknown vxlan-prefixed names fatal
+    else if (!strncasecmp(sub->name, "vxlan", 5)) {
+      if (cfg_opt_vxlan(iface, sub) != 0) goto fail;
     }
     // `bond-*` family (Debian/Cumulus bonding support): a bonding master;
     // values are kernel bond attributes, checked against the rtnl option table
@@ -686,12 +806,12 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       free(iface->bond_primary);
       iface->bond_primary = strdup(sub->argv[0]);
     } else if (!strcasecmp("bond-miimon", sub->name) || !strcasecmp("bond_miimon", sub->name)) {
-      long v;
-      if (sub->argc != 1 || num_value(sub->argv[0], 0, 2147483647L, &v) != 0) {
+      long num;
+      if (sub->argc != 1 || num_value(sub->argv[0], 0, 2147483647L, &num) != 0) {
         cfg_error("`bond-miimon` expects a value in milliseconds");
         goto fail;
       }
-      iface->bond_miimon = (int)v;
+      iface->bond_miimon = (int)num;
     } else if (!strcasecmp("bond-master", sub->name) || !strcasecmp("bond_master", sub->name)) {
       // legacy slave-side form: this iface joins the named bond
       if (sub->argc != 1) {

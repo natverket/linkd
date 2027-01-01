@@ -452,12 +452,19 @@ int iface_configure(const char *ifname) {
     cfg.name           = ifname;
     cfg.kind           = "vxlan";
     cfg.vxlan_id       = iface->vxlan_id;
-    cfg.vxlan_local    = iface->vxlan_local_addr;
-    cfg.vxlan_remote   = iface->vxlan_remote_addr;
-    cfg.vxlan_dev      = iface->vxlan_dev;
-    cfg.vxlan_port     = (uint16_t)(iface->vxlan_port ? iface->vxlan_port : 4789); // ifupdown2 default
+    cfg.vxlan_local    = iface->vxlan_local;
+    cfg.vxlan_remote   = iface->vxlan_group;
+    cfg.vxlan_dev      = iface->vxlan_physdev;
+    cfg.vxlan_port     = (uint16_t)(iface->vxlan_port ? iface->vxlan_port : 4789); // vxlan.py default
     cfg.vxlan_ttl      = iface->vxlan_ttl;
+    cfg.vxlan_tos      = iface->vxlan_tos;
+    cfg.vxlan_ageing   = (uint32_t)iface->vxlan_ageing; // 0 unset (vxlan.py falsy)
+    cfg.vxlan_udp_csum = iface->vxlan_udp_csum;
     cfg.vxlan_learning = iface->vxlan_learning;
+    if (cfg.vxlan_remote && cfg.vxlan_local && (!!strchr(cfg.vxlan_remote, ':')) != (!!strchr(cfg.vxlan_local, ':'))) {
+      log_error("configure: %s vxlan group and vxlan-local-tunnelip address families differ", ifname);
+      return configure_abort(ifname);
+    }
     if (!if_nametoindex(ifname)) {
       log_info("configure: %s vxlan id %d", ifname, iface->vxlan_id);
       if (rtnl_link_add(&cfg) != 0) {

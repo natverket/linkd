@@ -175,9 +175,9 @@ auto vxlan0
 iface vxlan0
     address 10.41.0.1/24
     vxlan-id 4242
-    vxlan-local-addr 10.30.0.1
-    vxlan-remote-addr 10.30.0.2
-    vxlan-dev br0
+    vxlan-local-tunnelip 10.30.0.1
+    vxlan-svcnodeip 10.30.0.2
+    vxlan-physdev br0
     vxlan-port 4789
     vxlan-learning off
     vxlan-ttl 64

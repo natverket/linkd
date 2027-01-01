@@ -67,8 +67,8 @@ auto vxlan0
 iface vxlan0 inet static
     address 10.96.77.1/24
     vxlan-id 555
-    vxlan-local-addr 10.96.0.1
-    vxlan-dev eth0
+    vxlan-local-tunnelip 10.96.0.1
+    vxlan-physdev eth0
 EOF
 
 vm_guest "$W" <<'EOF'
