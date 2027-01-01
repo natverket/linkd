@@ -369,7 +369,8 @@ void iface_down_all(void) {
 
   while (ent) {
     struct applied_ent *next = ent->next;
-    if (ent->state == ST_APPLIED) iface_teardown(ent->name);
+    // no-auto-down: skipped by ifdown -a (interfaces(5); main.c no_auto_down_int)
+    if (ent->state == ST_APPLIED && !ifaces_no_auto_down(ent->name)) iface_teardown(ent->name);
     ent = next;
   }
 }

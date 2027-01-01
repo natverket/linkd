@@ -98,6 +98,8 @@ iface inh2 inet inherits tmplt
     hwaddress 02:11:22:33:44:55
 
 rename rsrc=rdst rsrc2=rdst2
+no-auto-down na1
+no-scripts ns1
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -279,6 +281,9 @@ int main(int argc, char **argv) {
   if (!rn || strcmp(rn->cur, "rsrc") || strcmp(rn->newname, "rdst") || !rn->next ||
       strcmp(rn->next->cur, "rsrc2") || strcmp(rn->next->newname, "rdst2")) {
     fprintf(stderr, "rename entries wrong\n"); return 1;
+  }
+  if (!ifaces_no_auto_down("na1") || ifaces_no_auto_down("nb")) {
+    fprintf(stderr, "no-auto-down entries wrong\n"); return 1;
   }
   if (!dm || !iface_is_dummy(dm) || !iface_owns_device(dm) || iface_is_bridge(dm)) {
     fprintf(stderr, "dummy0 missing or not a dummy kind device\n"); return 1;

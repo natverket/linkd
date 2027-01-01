@@ -111,12 +111,15 @@ bool iface_method_is(const struct linkd_iface *ifc, const char *method);
 void ifaces_register(void);
 
 struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
+struct cnf_directive *cfg_parse_no_auto_down(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
+struct cnf_directive *cfg_parse_no_scripts(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 struct cnf_directive *cfg_parse_rename(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse);
 
 struct linkd_iface        *ifaces_list(void);
 struct linkd_iface        *ifaces_find(const char *name);
 const struct iface_rename *ifaces_renames(void);
+int                        ifaces_no_auto_down(const char *name);
 void                       ifaces_free(void);
 struct linkd_iface        *ifaces_detach(void);
 void                       ifaces_free_list(struct linkd_iface *list);

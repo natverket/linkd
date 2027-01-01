@@ -16,6 +16,14 @@ static struct linkd_iface  *ifaces_tail  = NULL;
 static struct iface_rename *renames      = NULL;
 static struct iface_rename *renames_tail = NULL;
 
+struct name_entry {
+  char              *name;
+  struct name_entry *next;
+};
+
+static struct name_entry *no_auto_down      = NULL;
+static struct name_entry *no_auto_down_tail = NULL;
+
 static void hooks_free(struct iface_hook *head) {
   for (struct iface_hook *hook = head, *next; hook; hook = next) {
     next = hook->next;
@@ -133,6 +141,12 @@ const struct iface_rename *ifaces_renames(void) {
   return renames;
 }
 
+int ifaces_no_auto_down(const char *name) {
+  for (const struct name_entry *entry = no_auto_down; entry; entry = entry->next)
+    if (!strcmp(entry->name, name)) return 1;
+  return 0;
+}
+
 void ifaces_set_auto(const char *name, int flag) {
   struct linkd_iface *cur = ifaces_find(name);
   if (cur) {
@@ -213,6 +227,13 @@ struct linkd_iface *ifaces_detach(void) {
   }
   renames      = NULL;
   renames_tail = NULL;
+  for (struct name_entry *entry = no_auto_down, *next; entry; entry = next) {
+    next = entry->next;
+    free(entry->name);
+    free(entry);
+  }
+  no_auto_down      = NULL;
+  no_auto_down_tail = NULL;
   return list;
 }
 
@@ -630,6 +651,35 @@ struct cnf_directive *cfg_parse_auto(FILE *fd, struct cnf_directive *dir, void *
   return NULL; // dir: registry-owned
 }
 
+// `no-auto-down <if>...` (interfaces(5); ifdown -a skip, ifupdown 0.8.41
+// main.c no_auto_down_int)
+struct cnf_directive *cfg_parse_no_auto_down(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)udata_reg;
+  (void)udata_parse;
+  for (int i = 0; i < (int)dir->argc; i++) {
+    struct name_entry *entry = calloc(1, sizeof(*entry));
+    entry->name              = strdup(dir->argv[i]);
+    if (no_auto_down_tail) {
+      no_auto_down_tail->next = entry;
+    } else {
+      no_auto_down = entry;
+    }
+    no_auto_down_tail = entry;
+  }
+  return NULL; // dir: registry-owned
+}
+
+// `no-scripts <if>...`: gates /etc/network/if-*.d run-parts only
+// (ifupdown 0.8.41 execute.c:176); linkd runs no such scripts
+struct cnf_directive *cfg_parse_no_scripts(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
+  (void)fd;
+  (void)dir;
+  (void)udata_reg;
+  (void)udata_parse;
+  return NULL; // dir: registry-owned
+}
+
 // `rename CUR=NEW ...` (interfaces(5) INTERFACE RENAMING; ifupdown 0.8.41
 // main.c do_rename: applied when ifup is called)
 struct cnf_directive *cfg_parse_rename(FILE *fd, struct cnf_directive *dir, void *udata_reg, void *udata_parse) {
@@ -762,7 +812,8 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
     if (!strcasecmp(sub->name, "auto") || !strcasecmp(sub->name, "allow-auto") ||
         !strcasecmp(sub->name, "allow-hotplug") || !strcasecmp(sub->name, "iface") ||
         !strcasecmp(sub->name, "mapping") || !strcasecmp(sub->name, "source") ||
-        !strcasecmp(sub->name, "source-directory") || !strcasecmp(sub->name, "rename")) {
+        !strcasecmp(sub->name, "source-directory") || !strcasecmp(sub->name, "rename") ||
+        !strcasecmp(sub->name, "no-auto-down") || !strcasecmp(sub->name, "no-scripts")) {
       if (parent) iface_inherit_apply(iface, parent);
       return sub; // registry re-dispatch; no free
     }
@@ -1018,4 +1069,6 @@ void ifaces_register(void) {
   cfg_register_directive(ns, "allow-hotplug", cfg_parse_auto);
   cfg_register_directive(ns, "iface", cfg_parse_iface);
   cfg_register_directive(ns, "rename", cfg_parse_rename);
+  cfg_register_directive(ns, "no-auto-down", cfg_parse_no_auto_down);
+  cfg_register_directive(ns, "no-scripts", cfg_parse_no_scripts);
 }

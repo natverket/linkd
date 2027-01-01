@@ -56,6 +56,8 @@ auto a1
 iface a1 inet static
     address 10.64.1.1/24
 
+no-auto-down a1
+
 allow-hotplug h1
 iface h1 inet static
     address 10.64.2.1/24
@@ -142,6 +144,7 @@ unshare --user --map-root-user --net sh -c "
   ${T}/bin/linkctl server/discover > ${T}/discover.out 2>&1
   echo \"H1B \$(ip -o addr show dev h1 | grep -c 10.64)\" >> ${T}/status
   ${T}/bin/ifdown -a >/dev/null 2>&1; echo \"DALL \$?\" >> ${T}/status
+  echo \"A1B \$(ip -o addr show dev a1 | grep -c 10.64)\" >> ${T}/status
   echo \"HK1B \$(ip -o link show hk1 | sed -n 's/.*hk1: <\([^>]*\)>.*/\1/p')\" >> ${T}/status
   ${T}/bin/ifup hk1
   i=0
@@ -262,6 +265,7 @@ assert_st IRELOAD 0 "ifreload reaches the daemon"
 assert_st UALL 1 "ifup -a continues past failures, reports 1 (ifup(8))"
 assert_st H1B 0 "ifup -a leaves hotplug-only untouched"
 assert_st DALL 0 "ifdown -a succeeds on the configured set"
+assert_st A1B 1 "no-auto-down iface survives ifdown -a (interfaces(5))"
 hk1b=$(st HK1B)
 case "$hk1b" in
   *UP*) echo "FAIL: ifdown -a left hk1 up: $hk1b" >&2; exit 1 ;;

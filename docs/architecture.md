@@ -166,6 +166,13 @@ surface under that rule.
   bring-up instead of the whole ifup run, and applied-state bookkeeping
   tracks the renamed name (upstream keeps rename entries in the ifup state
   file, which linkd has no equivalent of).
+- `no-auto-down <if>...` keeps those interfaces out of `ifdown -a`
+  (interfaces(5); ifupdown 0.8.41 main.c): explicit ifdown by name still
+  applies. `no-scripts <if>...` is accepted and inert: upstream uses it to
+  skip `/etc/network/if-*.d` run-parts (execute.c:176), a subsystem linkd
+  does not have; stanza hooks are unaffected, as upstream. The Cumulus-lineage
+  keyword `logwire` is not Debian ifupdown and is rejected as an unknown
+  keyword.
 - Repeating an option within a stanza: ifupdown 0.8.41 (config.c:744-757)
   joins duplicates of a non-hook option into one value separated by newlines
   (consumers see the first line; hook options stay one command per
