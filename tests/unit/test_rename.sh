@@ -38,8 +38,10 @@ if ! unshare --user --map-root-user --net true 2>/dev/null; then
 fi
 
 unshare --user --map-root-user --net sh -c "
-  ${BIN} --config ${T}/linkd.cnf --resync-interval 0 >${T}/linkd.log 2>&1 &
+  ${BIN} --config ${T}/linkd.cnf --resync-interval 0 --ready-file ${T}/ready >${T}/linkd.log 2>&1 &
   dpid=\$!
+  i=0
+  while [ \$i -lt 100 ] && [ ! -f ${T}/ready ]; do sleep 0.1; i=\$((i + 1)); done
   ${T}/bin/ip link add rsrc type dummy
   ${T}/bin/ip link add csrc type dummy
   ${T}/bin/ip link add ctgt type dummy

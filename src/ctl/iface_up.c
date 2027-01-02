@@ -10,8 +10,8 @@
 #include "configure.h"
 #include "registry.h"
 
-// ifup(8): apply one stanza; 0 done or already up, -1 undefined, -2 absent,
-// 1 procedure failed (pre-up abort or hook failure)
+// ifup(8): apply one stanza; 0 done or already up, -1 undefined,
+// 1 procedure failed (pre-up abort, absent after pre-up, or hook failure)
 static int up_one(const char *name) {
   char                renamed[IF_NAMESIZE];
   struct linkd_iface *iface;
@@ -24,7 +24,6 @@ static int up_one(const char *name) {
 
   if (!iface) return -1;
   if (iface_is_applied(name)) return 0;
-  if (!if_nametoindex(name) && !iface_owns_device(iface)) return -2;
   return iface_configure(name) == 0 ? 0 : 1;
 }
 
@@ -62,10 +61,6 @@ static JSON_Value *h_iface_up(const JSON_Value *params, int *err_code, const cha
   case -1:
     *err_code = -32000;
     *err_msg  = "iface not defined";
-    return NULL;
-  case -2:
-    *err_code = -32000;
-    *err_msg  = "interface absent";
     return NULL;
   }
   *err_code = -32000;

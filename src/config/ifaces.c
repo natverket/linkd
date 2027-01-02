@@ -1,8 +1,11 @@
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <linux/if_ether.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "finwo/cnfparse.h"
 
@@ -48,6 +51,8 @@ static struct linkd_iface *iface_new(const char *name) {
   ifc->vxlan_udp_csum    = -1;
   ifc->vxlan_group_mcast = -1;
   ifc->bond_miimon       = -1;
+  ifc->scope             = -1;
+  ifc->metric            = -1;
   return ifc;
 }
 
@@ -188,6 +193,7 @@ void ifaces_free_list(struct linkd_iface *list) {
     }
     free(cur->bridge_ports);
     free(cur->bridge_stp);
+    free(cur->pointopoint);
     free(cur->vrf_master);
     free(cur->vxlan_local);
     free(cur->vxlan_group);
@@ -239,6 +245,31 @@ struct linkd_iface *ifaces_detach(void) {
 
 void ifaces_free(void) {
   ifaces_free_list(ifaces_detach());
+}
+
+// cleanup_hwaddress: "random" = locally-administered unicast; <class> prefix dropped (archcommon.c:82-113)
+static int hw_random_mac(char *out) {
+  unsigned char mac[ETH_ALEN];
+  int           fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0) return -1;
+  if (read(fd, mac, sizeof(mac)) != (ssize_t)sizeof(mac)) {
+    close(fd);
+    return -1;
+  }
+  close(fd);
+  mac[0] |= 0x2;
+  mac[0] &= (unsigned char)~0x1;
+  snprintf(out, LINKD_HWADDRTEXT_LEN, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  return 0;
+}
+
+static void hwaddress_strip_class(char *value) {
+  char *space = strchr(value, ' ');
+  if (!space) return;
+  *space = '\0';
+  if (!strcasecmp(value, "ether") || !strcasecmp(value, "ax25") || !strcasecmp(value, "ARCnet") ||
+      !strcasecmp(value, "netrom"))
+    memmove(value, space + 1, strlen(space + 1) + 1);
 }
 
 static void iface_add_addr(struct linkd_iface *iface, const char *addr, const char *netmask) {
@@ -606,6 +637,7 @@ static void iface_inherit_apply(struct linkd_iface *child, const struct linkd_if
 
   iface_inherit_str(&child->gateway, parent->gateway);
   iface_inherit_str(&child->broadcast, parent->broadcast);
+  iface_inherit_str(&child->pointopoint, parent->pointopoint);
   iface_inherit_str(&child->hwaddress, parent->hwaddress);
   iface_inherit_str(&child->vlan_raw_device, parent->vlan_raw_device);
   iface_inherit_str(&child->bridge_ports, parent->bridge_ports);
@@ -621,6 +653,8 @@ static void iface_inherit_apply(struct linkd_iface *child, const struct linkd_if
   iface_inherit_str(&child->vxlan_physdev, parent->vxlan_physdev);
 
   if (parent->mtu) child->mtu = parent->mtu;
+  if (parent->scope >= 0) child->scope = parent->scope;
+  if (parent->metric >= 0) child->metric = parent->metric;
   if (parent->vlan_id >= 0) child->vlan_id = parent->vlan_id;
   if (parent->bridge_vlan_aware >= 0) child->bridge_vlan_aware = parent->bridge_vlan_aware;
   if (parent->vrf_table >= 0) child->vrf_table = parent->vrf_table;
@@ -862,6 +896,25 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       }
       free(iface->broadcast);
       iface->broadcast = strdup(sub->argv[0]);
+    } else if (!strcasecmp("pointopoint", sub->name)) {
+      if (sub->argc != 1) {
+        cfg_error("`pointopoint` expects 1 arg");
+        goto fail;
+      }
+      free(iface->pointopoint);
+      iface->pointopoint = strdup(sub->argv[0]);
+    } else if (!strcasecmp("scope", sub->name)) {
+      if (sub->argc != 1 || rtnl_scope_val(sub->argv[0], &iface->scope) != 0) {
+        cfg_error("`scope` expects an address scope name or number");
+        goto fail;
+      }
+    } else if (!strcasecmp("metric", sub->name)) {
+      long mnum;
+      if (sub->argc != 1 || num_value(sub->argv[0], 0, 2147483647L, &mnum) != 0) {
+        cfg_error("`metric` expects an integer");
+        goto fail;
+      }
+      iface->metric = (int)mnum;
     } else if (!strcasecmp("gateway", sub->name)) {
       if (sub->argc != 1) {
         cfg_error("`gateway` expects 1 arg");
@@ -876,12 +929,22 @@ struct cnf_directive *cfg_parse_iface(FILE *fd, struct cnf_directive *dir, void 
       }
       iface->mtu = atoi(sub->argv[0]);
     } else if (!strcasecmp("hwaddress", sub->name) || !strcasecmp("hw-address", sub->name)) {
-      if (sub->argc != 1) {
-        cfg_error("`hwaddress` expects 1 arg");
+      if (sub->argc < 1) {
+        cfg_error("`hwaddress` expects a value");
         goto fail;
       }
+      char *value = join_args(sub);
+      if (!strcasecmp(value, "random")) {
+        char *grown = realloc(value, LINKD_HWADDRTEXT_LEN);
+        if (grown) {
+          value = grown;
+          if (hw_random_mac(value) != 0) snprintf(value, LINKD_HWADDRTEXT_LEN, "random");
+        }
+      } else {
+        hwaddress_strip_class(value);
+      }
       free(iface->hwaddress);
-      iface->hwaddress = strdup(sub->argv[0]);
+      iface->hwaddress = value;
     } else if (!strcasecmp("vlan-raw-device", sub->name) || !strcasecmp("vlan_raw_device", sub->name)) {
       if (sub->argc != 1) {
         cfg_error("`vlan-raw-device` expects 1 arg");

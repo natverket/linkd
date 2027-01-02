@@ -179,29 +179,7 @@ static const char *scope_name(int s) {
 }
 
 static int scope_val(const char *arg, int *out) {
-  static const struct {
-    const char *name;
-    int         val;
-  } tab[] = {
-    {"global", 0},
-    {"universe", 0},
-    {"site", 200},
-    {"link", 253},
-    {"host", 254},
-    {"nowher", 255},
-  };
-  char         *end;
-  unsigned long v;
-  for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
-    if (!strcmp(arg, tab[i].name)) {
-      *out = tab[i].val;
-      return 0;
-    }
-  }
-  v = strtoul(arg, &end, 0);
-  if (end == arg || *end || v > 255) return -1;
-  *out = (int)v;
-  return 0;
+  return rtnl_scope_val(arg, out);
 }
 
 static const char *route_proto_name(int p) {

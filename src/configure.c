@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <net/if.h>
@@ -407,6 +408,54 @@ const char *configure_rename_apply(const char *ifname, char *buf, size_t buflen)
   return ifname;
 }
 
+// compute_v4_broadcast + inet.defn implicit "broadcast +" default
+// (archcommon.c): unresolved + / - stay literal so the kernel add fails
+// like ip's does
+static const char *
+broadcast4(const struct linkd_iface *iface, const struct iface_addr *addr, char *out, size_t outlen) {
+  const char *want = iface->broadcast ? iface->broadcast : "+";
+  if (strcmp(want, "+") && strcmp(want, "-")) return want;
+
+  char   base[INET6_ADDRSTRLEN];
+  size_t cut = strcspn(addr->address, "/");
+  if (cut >= sizeof(base)) return want;
+  memcpy(base, addr->address, cut);
+  base[cut] = '\0';
+
+  struct in_addr local;
+  if (inet_pton(AF_INET, base, &local) != 1) return want;
+  uint32_t mask;
+  if (addr->address[cut] == '/') {
+    if (!isdigit((unsigned char)addr->address[cut + 1])) return want;
+    int bits = atoi(addr->address + cut + 1);
+    if (bits < 0 || bits > 32) return want;
+    mask = bits == 0 ? 0 : ~0u << (32 - bits);
+  } else if (addr->netmask) {
+    struct in_addr m;
+    if (inet_pton(AF_INET, addr->netmask, &m) == 1)
+      mask = ntohl(m.s_addr);
+    else if (isdigit((unsigned char)addr->netmask[0])) {
+      int bits = atoi(addr->netmask);
+      if (bits < 0 || bits > 32) return want;
+      mask = bits == 0 ? 0 : ~0u << (32 - bits);
+    } else
+      return want;
+  } else
+    return want;
+
+  uint32_t host = ntohl(local.s_addr);
+  uint32_t bcast;
+  if (mask == 0xfffffffe)
+    bcast = want[0] == '+' ? 0xffffffffu : 0;
+  else
+    bcast = want[0] == '+' ? (host | ~mask) : (host & mask);
+
+  struct in_addr result;
+  result.s_addr = htonl(bcast);
+  if (inet_ntop(AF_INET, &result, out, (socklen_t)outlen) == NULL) return want;
+  return out;
+}
+
 int iface_configure(const char *ifname) {
   char                renamed[IF_NAMESIZE];
   struct linkd_iface *iface;
@@ -417,6 +466,12 @@ int iface_configure(const char *ifname) {
 
   // interfaces(5) pre-up: failure aborts, no bring-up, not configured
   if (run_phase(iface->pre_up, iface, ifname, "pre-up", "start") != 0) return configure_abort(ifname);
+
+  // pre-up may create the device (slattach form; ifupdown main.c); absent: fail loudly
+  if (!iface_owns_device(iface) && !if_nametoindex(ifname)) {
+    log_error("configure: %s absent after pre-up, not configured", ifname);
+    return 1;
+  }
 
   if (iface->vlan_id >= 0) {
     const char *raw = iface->vlan_raw_device;
@@ -546,21 +601,50 @@ int iface_configure(const char *ifname) {
   log_info("configure: link up %s", ifname);
   rtnl_link_up(ifname);
 
+  // inet6.defn sets address before addr add; inet.defn after
+  int v6 = iface->family && !strcasecmp(iface->family, "inet6");
+  if (v6) {
+    if (iface->mtu && rtnl_link_set_mtu(ifname, iface->mtu) != 0) {
+      log_error("configure: %s mtu failed: %s", ifname, strerror(errno));
+      return configure_abort(ifname);
+    }
+    if (iface->hwaddress && rtnl_link_set_hwaddr(ifname, iface->hwaddress) != 0) {
+      log_error("configure: %s hwaddress failed: %s", ifname, strerror(errno));
+      return configure_abort(ifname);
+    }
+  }
+
   if (iface_method_is(iface, "dhcp")) {
     if (dhcp_start(ifname) != 0) log_error("configure: dhcp failed for %s", ifname);
   }
   if (!iface_method_is(iface, "manual")) {
     for (struct iface_addr *addr = iface->addrs; addr; addr = addr->next) {
+      char        bc[INET6_ADDRSTRLEN];
+      const char *broadcast = NULL;
+      const char *peer      = iface->pointopoint;
+      if (!v6) broadcast = broadcast4(iface, addr, bc, sizeof(bc));
       log_info("configure: addr %s dev %s", addr->address, ifname);
-      rtnl_addr_add(ifname, addr->address, addr->netmask);
+      if (rtnl_addr_add_inet(ifname, addr->address, addr->netmask, broadcast, v6 ? NULL : peer, iface->scope) != 0) {
+        log_error("configure: %s addr %s failed: %s", ifname, addr->address, strerror(errno));
+        return configure_abort(ifname);
+      }
     }
   }
   if (iface->gateway) {
     log_info("configure: gateway %s via %s", iface->gateway, ifname);
-    rtnl_route_add_default(iface->gateway, ifname);
+    if (rtnl_route_add_default(iface->gateway, ifname, iface->metric) != 0)
+      log_error("configure: %s default route via %s failed: %s", ifname, iface->gateway, strerror(errno));
   }
-  if (iface->mtu) rtnl_link_set_mtu(ifname, iface->mtu);
-  if (iface->hwaddress) rtnl_link_set_hwaddr(ifname, iface->hwaddress);
+  if (!v6) {
+    if (iface->mtu && rtnl_link_set_mtu(ifname, iface->mtu) != 0) {
+      log_error("configure: %s mtu failed: %s", ifname, strerror(errno));
+      return configure_abort(ifname);
+    }
+    if (iface->hwaddress && rtnl_link_set_hwaddr(ifname, iface->hwaddress) != 0) {
+      log_error("configure: %s hwaddress failed: %s", ifname, strerror(errno));
+      return configure_abort(ifname);
+    }
+  }
   // set before post-up: post-up failure keeps link state (interfaces(5))
   iface_applied_set(ifname);
   if (run_phase(iface->post_up, iface, ifname, "post-up", "start") != 0) return 2;

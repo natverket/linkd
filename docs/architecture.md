@@ -180,6 +180,18 @@ surface under that rule.
   rejected loudly: shell map scripts have no linkd equivalent (`mapping`
   names the reason; the bodies fail as unknown keywords). `source` and
   `source-directory` load files as upstream does.
+- The static procedure follows the ifupdown 0.8.41 inet/inet6 defns
+  (inet.defn, inet6.defn): pre-up hooks run first and may bring the device
+  into existence (slattach-style stanzas; ifup does not resolve the device
+  before pre-up, verified against the real /usr/bin/ifup). Addresses apply
+  with `ip addr add` semantics: broadcast defaults to the `+` derivation
+  from the netmask, and explicit `+`/`-` follow compute_v4_broadcast
+  (archcommon.c); `pointopoint` pairs IFA_ADDRESS against IFA_LOCAL (IPv4,
+  as the inet6 defns carry no pointopoint); `scope` takes iproute2's name
+  set or numbers; MTU and `hwaddress` are applied after addressing for inet
+  and before it for inet6, `hwaddress` supporting `random` and dropping the
+  deprecated `<class>` prefix (archcommon.c:82-113); `gateway` installs a
+  default route carrying `metric` and onlink, as upstream.
 - Repeating an option within a stanza: ifupdown 0.8.41 (config.c:744-757)
   joins non-hook duplicates of an option into one value separated by
   newlines, and a consumer receives the whole joined multi-line value: a

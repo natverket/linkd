@@ -36,6 +36,9 @@ struct iface_option {
   struct iface_option *next;
 };
 
+// "ff:ff:ff:ff:ff:ff" + NUL: snprintf output of a cleaned hwaddress
+#define LINKD_HWADDRTEXT_LEN 18
+
 // auto_flag bits (ifup(8) -a class semantics)
 #define IFACE_AUTO    1 // auto|allow-auto class (ifup(8) -a)
 #define IFACE_HOTPLUG 2 // allow-hotplug class (ifup(8) -a)
@@ -54,7 +57,10 @@ struct linkd_iface {
   struct iface_addr   *addrs;
   char                *gateway;
   char                *broadcast;
-  int                  mtu; // 0 = unset
+  char                *pointopoint; // inet peer (IFA_ADDRESS pairing)
+  int                  scope;       // -1 unset; RT_SCOPE_* (rtnl_scope_val)
+  int                  metric;      // -1 unset; default-route RTA_PRIORITY
+  int                  mtu;         // 0 = unset
   char                *hwaddress;
   char                *vlan_raw_device;
   int                  vlan_id; // -1 = unset, 1..4094

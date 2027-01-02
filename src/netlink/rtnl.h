@@ -49,7 +49,20 @@ int rtnl_link_set_hwaddr(const char *ifname, const char *hwaddr);
 int rtnl_addr_add(const char *ifname, const char *address, const char *netmask);
 int rtnl_addr_del(const char *ifname, const char *address, const char *netmask);
 
-int rtnl_route_add_default(const char *gateway, const char *ifname);
+// static-method address per inet.defn: IFA_BROADCAST from broadcast, peer
+// pairs IFA_ADDRESS against IFA_LOCAL; scope -1 uses kernel-side defaults
+int rtnl_addr_add_inet(
+  const char *ifname,
+  const char *address,
+  const char *netmask,
+  const char *broadcast,
+  const char *peer,
+  int         scope
+);
+
+int rtnl_scope_val(const char *arg, int *out);
+
+int rtnl_route_add_default(const char *gateway, const char *ifname, int metric);
 int rtnl_route_del_default(const char *gateway, const char *ifname);
 
 // VLAN: create name type vlan id vlan_id with link rawdev (raw may be inferred from dot)

@@ -100,6 +100,17 @@ iface inh2 inet inherits tmplt
 rename rsrc=rdst rsrc2=rdst2
 no-auto-down na1
 no-scripts ns1
+
+iface sem1 inet static
+    address 10.78.9.1
+    netmask 255.255.255.0
+    pointopoint 10.78.9.2
+    scope site
+    metric 7
+    hwaddress ether 02:33:44:55:66:77
+
+iface sem2 inet static
+    hwaddress random
 EOF
 
 cat > "${CFGDIR}/interfaces.d/dummy.cnf" <<'EOF'
@@ -281,6 +292,18 @@ int main(int argc, char **argv) {
   if (!rn || strcmp(rn->cur, "rsrc") || strcmp(rn->newname, "rdst") || !rn->next ||
       strcmp(rn->next->cur, "rsrc2") || strcmp(rn->next->newname, "rdst2")) {
     fprintf(stderr, "rename entries wrong\n"); return 1;
+  }
+
+  struct linkd_iface *s1 = ifaces_find("sem1");
+  if (!s1 || !s1->pointopoint || strcmp(s1->pointopoint, "10.78.9.2")) { fprintf(stderr, "pointopoint wrong\n"); return 1; }
+  if (s1->scope != 200) { fprintf(stderr, "scope site wrong\n"); return 1; }
+  if (s1->metric != 7) { fprintf(stderr, "metric wrong\n"); return 1; }
+  if (!s1->hwaddress || strcmp(s1->hwaddress, "02:33:44:55:66:77")) { fprintf(stderr, "hwaddress class strip wrong\n"); return 1; }
+  struct linkd_iface *s2 = ifaces_find("sem2");
+  if (!s2 || !s2->hwaddress || strlen(s2->hwaddress) != 17) { fprintf(stderr, "hwaddress random wrong\n"); return 1; }
+  unsigned first_octet = 0;
+  if (sscanf(s2->hwaddress, "%02x", &first_octet) != 1 || !(first_octet & 0x2) || (first_octet & 0x1)) {
+    fprintf(stderr, "hwaddress random not locally-administered unicast\n"); return 1;
   }
   if (!ifaces_no_auto_down("na1") || ifaces_no_auto_down("nb")) {
     fprintf(stderr, "no-auto-down entries wrong\n"); return 1;

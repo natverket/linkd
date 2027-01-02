@@ -360,7 +360,7 @@ int rtnl_addr_del(const char *ifname, const char *address, const char *netmask) 
   return rtnl_talk(nh);
 }
 
-int rtnl_route_add_default(const char *gateway, const char *ifname) {
+int rtnl_route_add_default(const char *gateway, const char *ifname, int metric) {
   int           family;
   unsigned char gw[16];
   int           prefixlen;
@@ -383,7 +383,9 @@ int rtnl_route_add_default(const char *gateway, const char *ifname) {
   rtm->rtm_protocol = RTPROT_BOOT;
   rtm->rtm_scope    = RT_SCOPE_UNIVERSE;
   rtm->rtm_type     = RTN_UNICAST;
-  int alen          = rtnl_addr_family_len(family);
+  // inet.defn/inet6.defn: "ip route add default via GW ... onlink"
+  rtm->rtm_flags = RTNH_F_ONLINK;
+  int alen       = rtnl_addr_family_len(family);
   if (alen < 0) {
     errno = EAFNOSUPPORT;
     return -1;
@@ -392,6 +394,10 @@ int rtnl_route_add_default(const char *gateway, const char *ifname) {
   if (ifname) {
     unsigned ifindex = if_nametoindex(ifname);
     if (ifindex) addattr_l(nh, sizeof(buf), RTA_OIF, &ifindex, sizeof(ifindex));
+  }
+  if (metric >= 0) {
+    unsigned prio = (unsigned)metric;
+    addattr_l(nh, sizeof(buf), RTA_PRIORITY, &prio, sizeof(prio));
   }
   return rtnl_talk(nh);
 }
@@ -1380,6 +1386,94 @@ static int default_addr_scope(int family, const unsigned char *addr) {
     if (IN6_IS_ADDR_LINKLOCAL(&a6)) return RT_SCOPE_LINK;
   }
   return RT_SCOPE_UNIVERSE;
+}
+
+// iproute2 iputil set; "nowher" kept short as upstream does
+int rtnl_scope_val(const char *arg, int *out) {
+  static const struct {
+    const char *name;
+    int         val;
+  } tab[] = {
+    {"global", RT_SCOPE_UNIVERSE},
+    {"universe", RT_SCOPE_UNIVERSE},
+    {"site", RT_SCOPE_SITE},
+    {"link", RT_SCOPE_LINK},
+    {"host", RT_SCOPE_HOST},
+    {"nowher", RT_SCOPE_NOWHERE},
+  };
+  char         *end;
+  unsigned long v;
+  for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+    if (!strcmp(arg, tab[i].name)) {
+      *out = tab[i].val;
+      return 0;
+    }
+  }
+  v = strtoul(arg, &end, 0);
+  if (end == arg || *end || v > 255) return -1;
+  *out = (int)v;
+  return 0;
+}
+
+int rtnl_addr_add_inet(
+  const char *ifname,
+  const char *address,
+  const char *netmask,
+  const char *broadcast,
+  const char *peer,
+  int         scope
+) {
+  unsigned             ifindex = if_nametoindex(ifname);
+  int                  family, prefixlen;
+  unsigned char        addr[16];
+  unsigned char        peer_raw[16];
+  unsigned char        bcast_raw[16];
+  int                  tmp_family, tmp_len;
+  const unsigned char *peer_ptr  = NULL;
+  const unsigned char *bcast_ptr = NULL;
+  char                 buf[NL_BUFSZ];
+  struct nlmsghdr     *nh = (struct nlmsghdr *)buf;
+  struct ifaddrmsg    *ifa;
+
+  if (!ifindex) {
+    errno = ENODEV;
+    return -1;
+  }
+  if (parse_addr(address, netmask, &family, addr, &prefixlen) != 0) return -1;
+  if (peer) {
+    if (parse_addr(peer, NULL, &tmp_family, peer_raw, &tmp_len) != 0 || tmp_family != family) {
+      errno = EINVAL;
+      return -1;
+    }
+    peer_ptr = peer_raw;
+    // peer drives ifa_prefixlen; bare peer = family max (iproute2 ipaddr_modify)
+    prefixlen = tmp_len;
+  }
+  if (broadcast) {
+    if (parse_addr(broadcast, NULL, &tmp_family, bcast_raw, &tmp_len) != 0 || tmp_family != family) {
+      errno = EINVAL;
+      return -1;
+    }
+    bcast_ptr = bcast_raw;
+  }
+  int alen = rtnl_addr_family_len(family);
+  if (alen < 0) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
+  memset(buf, 0, sizeof(buf));
+  nh->nlmsg_len      = NLMSG_LENGTH(sizeof(*ifa));
+  nh->nlmsg_type     = RTM_NEWADDR;
+  nh->nlmsg_flags    = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL;
+  ifa                = NLMSG_DATA(nh);
+  ifa->ifa_family    = (unsigned char)family;
+  ifa->ifa_prefixlen = (unsigned char)prefixlen;
+  ifa->ifa_scope     = (unsigned char)(scope >= 0 ? scope : default_addr_scope(family, addr));
+  ifa->ifa_index     = ifindex;
+  addattr_l(nh, sizeof(buf), IFA_LOCAL, addr, alen);
+  addattr_l(nh, sizeof(buf), IFA_ADDRESS, peer_ptr ? peer_ptr : addr, alen);
+  if (bcast_ptr) addattr_l(nh, sizeof(buf), IFA_BROADCAST, bcast_ptr, alen);
+  return rtnl_talk(nh);
 }
 
 int rtnl_addr_add_ex(const char *ifname, const char *address, const char *label, int scope) {
