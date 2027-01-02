@@ -57,10 +57,11 @@ unshare --user --map-root-user --mount --net sh -c "
   ${T}/bin/ip link add e1 type dummy
   ${T}/bin/ip addr add 10.252.0.2/24 dev lo
   for i in \$(seq 3 40); do ${T}/bin/ip addr add 10.252.0.\$i/24 dev lo label lo:x\$i; done
-  ${BIN} --config ${T}/linkd.cnf --resync-interval 0 --ready-file ${T}/ready >${T}/linkd.log 2>&1 &
+  rm -f /var/run/linkd.sock
+  ${BIN} --config ${T}/linkd.cnf --resync-interval 0 >${T}/linkd.log 2>&1 &
   dpid=\$!
   i=0
-  while [ \$i -lt 1500 ] && [ ! -f ${T}/ready ]; do sleep 0.1; i=\$((i + 1)); done
+  while [ \$i -lt 1500 ] && [ ! -S /var/run/linkd.sock ]; do sleep 0.1; i=\$((i + 1)); done
   i=0
   while [ \$i -lt 1500 ] && [ \$(wc -l < ${UPLOG}) -lt $N ]; do sleep 0.1; i=\$((i + 1)); done
   echo \"UPCOUNT \$(wc -l < ${UPLOG})\" > ${T}/phase1

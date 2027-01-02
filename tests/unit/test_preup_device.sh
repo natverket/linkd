@@ -37,11 +37,10 @@ fi
 
 : > "${T}/hooks.log"
 unshare --user --map-root-user --net sh -c "
-  ${BIN} --config ${T}/linkd.cnf --resync-interval 0 --ready-file ${T}/ready >${T}/linkd.log 2>&1 &
+  ${BIN} --config ${T}/linkd.cnf --resync-interval 0 >${T}/linkd.log 2>&1 &
   dpid=\$!
   i=0
-  while [ \$i -lt 100 ] && [ ! -f ${T}/ready ]; do sleep 0.1; i=\$((i + 1)); done
-  sleep 1
+  while [ \$i -lt 100 ] && [ ! -S /var/run/linkd.sock ]; do sleep 0.1; i=\$((i + 1)); done
   ${T}/bin/ifup p1; echo \"UP1 \$?\" > ${T}/status
   i=0
   while [ \$i -lt 100 ] && ! ip -o addr show dev p1 2>/dev/null | grep -q 192.0.2.1; do
